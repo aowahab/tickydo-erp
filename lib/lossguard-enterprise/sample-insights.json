@@ -1,0 +1,59 @@
+{
+  "model": "Codex · prepared demo",
+  "entries": {
+    "ea210d509edc2488d7c77668c5db921f492467390d6fffc9e7d6e3f9702e2984": {
+      "en": {
+        "summary": "The invoice has overlapping payment and receiving exceptions. Check the value supported by receipt records before treating the repeated payments as a confirmed loss.",
+        "steps": [
+          "Compare the invoice lines with the ordered and received quantities.",
+          "Trace both payment references to the bank debit and check for any cancellation or return.",
+          "Record the supported amount once so the same exception is not counted under multiple findings."
+        ]
+      },
+      "bn": {
+        "summary": "একই বিলের পেমেন্ট ও পণ্য গ্রহণের রেকর্ডে গরমিল আছে। পুনরাবৃত্ত পেমেন্টকে নিশ্চিত ক্ষতি ধরার আগে পণ্য গ্রহণের প্রমাণ অনুযায়ী বিলের অঙ্ক যাচাই করুন।",
+        "steps": [
+          "ক্রয়াদেশ ও পণ্য গ্রহণের পরিমাণের সঙ্গে বিলের লাইনগুলো মিলিয়ে দেখুন।",
+          "দুটি পেমেন্টের রেফারেন্স ব্যাংক ডেবিট পর্যন্ত অনুসরণ করুন এবং কোনো বাতিল বা ফেরত লেনদেন আছে কি না দেখুন।",
+          "একই গরমিল যাতে একাধিকবার গণনা না হয়, সেজন্য প্রমাণসমর্থিত অঙ্কটি একবার নথিভুক্ত করুন।"
+        ]
+      }
+    },
+    "df03a9c0c8c90b5a9852491642abab5c700d081395b9e58d93406cec4cf258dd": {
+      "en": {
+        "summary": "The bank debit has no matched ledger payment in the available records. An incomplete or delayed payment feed could also explain the exception.",
+        "steps": [
+          "Check the bank reference, booking date and any fee.",
+          "Look for a split, late-posted or reversed entry in the payment ledger.",
+          "Keep the case open until a ledger match or evidence of a loss is recorded."
+        ]
+      },
+      "bn": {
+        "summary": "পাওয়া রেকর্ডে এই ব্যাংক ডেবিটের সঙ্গে কোনো লেজার পেমেন্ট মেলেনি। পেমেন্টের ডেটা দেরিতে এলেও এমনটি হতে পারে।",
+        "steps": [
+          "ব্যাংকের রেফারেন্স, লেনদেনের তারিখ ও ফি যাচাই করুন।",
+          "লেজারে ভাগ করা, দেরিতে পোস্ট হওয়া বা বাতিল পেমেন্ট খুঁজুন।",
+          "লেজার রেকর্ড বা ক্ষতির প্রমাণ পাওয়া পর্যন্ত কেসটি খোলা রাখুন।"
+        ]
+      }
+    },
+    "cf5119aaaa01f52a573c56e7258307ff1400f10f8ccca7c1eff6780bc2acecd4": {
+      "en": {
+        "summary": "The supplier credit is overdue and still has an unapplied balance in the uploaded record. Verify whether the supplier applied it after the last statement.",
+        "steps": [
+          "Check the credit notice against the supplier ledger and its due date.",
+          "Look for a later statement, invoice offset or bank credit linked to the credit notice.",
+          "Record settlement evidence and request a separate reviewer only after the amounts reconcile."
+        ]
+      },
+      "bn": {
+        "summary": "পাওয়া রেকর্ডে সরবরাহকারীর ক্রেডিটের মেয়াদ পেরিয়েছে এবং কিছু অঙ্ক এখনও সমন্বয় হয়নি। সর্বশেষ স্টেটমেন্টের পর ক্রেডিটটি ব্যবহার করা হয়েছে কি না যাচাই করুন।",
+        "steps": [
+          "ক্রেডিট নোটের মেয়াদ ও অঙ্ক সরবরাহকারীর লেজারের সঙ্গে মিলিয়ে দেখুন।",
+          "ক্রেডিট নোটের সঙ্গে যুক্ত পরের স্টেটমেন্ট, বিলে সমন্বয় বা ব্যাংক ক্রেডিট খুঁজুন।",
+          "অঙ্ক মেলার পর নিষ্পত্তির প্রমাণ নথিভুক্ত করে আলাদা অনুমোদনকারীর কাছে পাঠান।"
+        ]
+      }
+    }
+  }
+}

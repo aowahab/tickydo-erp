@@ -12,6 +12,7 @@
     "node": ">=22"
   },
   "dependencies": {
+    "@vercel/blob": "2.9.0",
     "csv-parse": "7.0.3",
     "openid-client": "6.8.4",
     "pg": "^8.13.0",

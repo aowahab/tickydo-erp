@@ -4,7 +4,7 @@ LossGuard AI helps Finance and Internal Audit teams at multi-company groups find
 
 ## Current implementation and first commercial release
 
-The `loss-guard-ai` branch serves a standalone dashboard at `https://lossguard-ai.vercel.app`. It supports CSV and XLSX uploads, six deterministic detection rules, source evidence, case editing, recovery tracking, a private PostgreSQL workspace, and a fictional demo. Demo edits stay in the browser tab. The Group workspace at `/lossguard/enterprise` includes configurable API and file pulls, signed webhook ingestion, supplier payment reconciliation, company-scoped OIDC access, separate approval, and currency-level reporting. Its public sample is fictional. Corporate sign-in and actual source connections require customer setup. See [LOSSGUARD_ENTERPRISE.md](LOSSGUARD_ENTERPRISE.md) for setup and source contracts.
+The `loss-guard-ai` branch serves a standalone dashboard at `https://lossguard-ai.vercel.app`. It supports CSV and XLSX uploads, six deterministic detection rules, source evidence, case editing, recovery tracking, a private PostgreSQL workspace, and a fictional demo. Demo edits stay in the browser tab. The Group workspace at `/lossguard/enterprise` includes configurable API and file pulls, signed webhook ingestion, supplier payment reconciliation, company-scoped OIDC access, separate approval, original-currency reporting, and approved-rate consolidation. The workspace also includes private encrypted evidence archiving and bilingual AI review support. Its public sample is fictional. Corporate sign-in and actual source connections require customer setup. See [LOSSGUARD_ENTERPRISE.md](LOSSGUARD_ENTERPRISE.md) for setup and source contracts.
 
 Build the first commercial release around supplier payments in one group company. Reconcile purchase orders, goods receipts, supplier invoices, payments, bank statements, and credit notes. Deliver automated ingestion, evidence-backed case review, approval, and verified recovery reporting before expanding to other companies or loss categories.
 
@@ -24,7 +24,7 @@ flowchart LR
     I -.-> H
 ```
 
-Start with one backend API, PostgreSQL, private object storage, and a durable job queue. Run connector syncs, reconciliation, scans, and large exports in background workers. The current Node.js implementation uses PostgreSQL for the durable queue, raw source revisions, normalized records, and case history. The private object storage layer remains a target for larger source artifacts. Keep connector, detection, case, and reporting logic separate so each can evolve without a service split.
+Start with one backend API, PostgreSQL, private object storage, and a durable job queue. Run connector syncs, reconciliation, scans, and large exports in background workers. The Node.js implementation uses PostgreSQL for durable jobs, revision references, normalized records and case history. When configured, private object storage holds encrypted raw evidence. The database read path preserves access to older revisions. Keep connector, detection, case, and reporting logic separate so each can evolve without a service split.
 
 Start enterprise deployment with a dedicated application environment and database for each customer group. Isolate companies within a group at the API, query, and job layers. Separate development, staging, production, and demo credentials and data. Keep the demo available with fictional data and isolate demo sessions from workspace authorization.
 

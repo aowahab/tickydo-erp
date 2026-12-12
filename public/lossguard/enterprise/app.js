@@ -70,22 +70,7 @@ function groups(rows, groupedBy) {
   return [...totals.values()];
 }
 
-function sampleReport() {
-  const { company, category, status, from, to } = state.filters;
-  const cases = state.sample.cases.filter((item) => (!company || item.company === company) &&
-    (!category || item.category === category) && (!status || item.status === status) &&
-    (!from || item.detectedOn >= from) && (!to || item.detectedOn <= to));
-  const counts = [];
-  for (const business of state.companies) {
-    const rows = cases.filter((item) => item.company === business.id);
-    if (!rows.length) continue;
-    const exposure = rows.reduce((amount, item) => amount + BigInt(item.exposure), 0n);
-    counts.push({ company: business.id, currency: 'BDT', exposure: String(exposure), confirmed: '0', recovered: '0', open: rows.length, cases: rows.length });
-  }
-  return { counts, cases };
-}
-
-function chart(counts) {
+function chart(counts, converted) {
   const totals = groups(counts, (item) => item.currency);
   const overdue = counts.reduce((sum, row) => sum + (row.overdue || 0), 0);
   const tiles = [
@@ -95,7 +80,8 @@ function chart(counts) {
     ['Open cases', null, overdue ? `${overdue} past their due date` : 'Cases awaiting work or approval'],
   ];
   $('#group-metrics').replaceChildren(...tiles.map(([label, field, note]) => {
-    const amounts = field ? totals.map((sum) => money(sum[field], sum.currency)) : [String(totals.reduce((sum, row) => sum + row.open, 0))];
+    const amounts = field ? (converted ? [money(converted[field], converted.currency)] : totals.map((sum) => money(sum[field], sum.currency))) :
+      [String(totals.reduce((sum, row) => sum + row.open, 0))];
     return el('article', { class: 'metric' + (field === 'exposure' ? ' exposure' : '') },
       el('span', { class: 'metric-label' }, label),
       ...((amounts.length ? amounts : ['—']).map((amount) => el('strong', {}, amount))),
@@ -106,6 +92,32 @@ function chart(counts) {
     el('td', { class: 'numeric' }, money(item.confirmed, item.currency)), el('td', { class: 'numeric' }, money(item.recovered, item.currency)),
     el('td', {}, String(item.open)))));
   if (!counts.length) empty('#group-rows', 5, 'No transactions match these filters.');
+  showRates(converted);
+}
+
+function showRates(converted) {
+  const details = $('#fx-details');
+  details.hidden = !converted;
+  $('#currency-basis').textContent = converted
+    ? `Group cards in ${converted.currency}. Company rows retain original currencies.`
+    : 'Company rows show original transaction currencies.';
+  if (!converted) return;
+  details.classList.toggle('incomplete', !converted.complete);
+  const note = converted.complete
+    ? 'Reporting conversion complete. Exposure and loss use the detection date. Recovery uses the settlement date.'
+    : `Partial conversion. ${converted.excluded} subtotals were excluded because an eligible rate was unavailable.`;
+  const rows = converted.rates.map(({ company, currency, date, reference, version, rate }) =>
+    el('li', {}, `${companyName(company)} · ${currency}/${converted.currency} · ${rate / 100000000} · ${date} · ${reference} (v${version})`));
+  const missing = converted.missing.map(({ company, currency, on, reason }) =>
+    el('li', {}, `${companyName(company)} · ${currency} · ${on} · ${reason}`));
+  details.replaceChildren(el('p', {}, note));
+  if (rows.length || missing.length) details.append(el('details', {}, el('summary', {}, 'Rates and conversion coverage'),
+    el('ul', {}, ...rows, ...missing)));
+  if (converted.companies.length) {
+    details.append(el('details', {}, el('summary', {}, 'Converted totals by company'),
+      el('ul', {}, ...converted.companies.map((item) => el('li', {},
+        `${companyName(item.company)} · ${money(item.exposure, converted.currency)} exposure · ${money(item.recovered, converted.currency)} recovered`)))));
+  }
 }
 
 function empty(selector, cols, text) {
@@ -134,10 +146,11 @@ async function refresh() {
   const serial = ++state.loading;
   try {
     const query = new URLSearchParams({ ...state.filters, offset: String(state.offset) });
-    const data = state.session.authenticated ? await api('/report?' + query) : sampleReport();
+    const data = await api((state.session.authenticated ? '/report?' : '/sample?') + query);
     if (serial !== state.loading) return;
     state.data = data;
-    chart(data.counts);
+    if (!state.session.authenticated) state.sample = data;
+    chart(data.counts, data.converted);
     queue(data.cases, data.counts);
     await sources(serial);
   } catch (error) {
@@ -170,6 +183,12 @@ function sampleSources(container) {
   container.replaceChildren(...companies.map((item) => el('div', { class: 'import-entry' },
     el('div', {}, el('strong', {}, item.name), el('small', {}, `${state.sample.records[item.id].length} fictional source records`)),
     el('button', { type: 'button', class: 'button secondary', click: () => download(item.id + '.csv', state.sample.downloads[item.id]) }, 'Download sample feed'))));
+  if (state.archiveCheck?.checked_at) {
+    container.append(el('div', { class: 'import-entry' },
+      el('div', {}, el('strong', {}, 'Private evidence archive'),
+        el('small', {}, `Fictional source record encrypted, stored and restored · ${time(state.archiveCheck.checked_at)}`)),
+      el('span', { class: 'feed-state' }, 'Checksum verified')));
+  }
 }
 
 async function showRejections(details, company, job) {
@@ -327,13 +346,54 @@ function evidence(item, reference, index) {
   details.addEventListener('toggle', async () => {
     if (!details.open || details.children.length > 1) return;
     try {
-      const raw = state.session.authenticated
-        ? (await api(casePath(item.company, item.id) + '/evidence/' + index)).raw
-        : state.sample.records[item.company].find((row) => row.id === reference.id);
-      details.append(el('pre', {}, JSON.stringify(raw, null, 2)));
+      const evidence = state.session.authenticated
+        ? await api(casePath(item.company, item.id) + '/evidence/' + index)
+        : { raw: state.sample.records[item.company].find((row) => row.id === reference.id) };
+      details.append(el('pre', {}, JSON.stringify(evidence.raw, null, 2)));
+      if (evidence.rawChecksum) details.append(el('small', {}, `${evidence.storage === 'private-object' ? 'Private archive' : 'Database evidence'} · SHA-256 ${evidence.rawChecksum}`));
     } catch (error) { details.append(el('p', { class: 'form-error' }, error.message)); }
   });
   return details;
+}
+
+function insightPanel(item) {
+  const section = el('section', { class: 'drawer-section ai-review' }, el('h3', {}, 'AI case review'));
+  const path = casePath(item.company, item.id) + '/insight';
+  const output = el('div', {});
+  const lang = el('select', { 'aria-label': 'Review language' }, el('option', { value: 'en' }, 'English'), el('option', { value: 'bn' }, 'বাংলা'));
+  const tools = el('div', { class: 'review-tools' }, lang);
+  const note = el('small', { class: 'review-meta' });
+  section.append(tools, note, output);
+  let review;
+  function render() {
+    if (!review) return;
+    const language = review[lang.value];
+    note.textContent = review.method === 'ai-sample' ? `Saved AI demo · ${review.model}` :
+      review.method === 'ai' ? `AI-assisted review · ${review.model}` : 'Rule-based review checklist';
+    output.lang = lang.value;
+    output.replaceChildren(el('p', {}, language.summary), el('ol', {}, ...language.steps.map((step) => el('li', {}, step))));
+  }
+  lang.addEventListener('change', render);
+  if (item.insight) {
+    review = item.insight;
+    render();
+  } else {
+    output.append(el('p', {}, 'Loading review guidance…'));
+    void api(path).then((data) => {
+      review = data;
+      render();
+      if (data.available && roles(item.company).some((role) => ['finance', 'reviewer', 'approver'].includes(role))) {
+        const button = el('button', { type: 'button', class: 'button secondary', click: async () => {
+          button.disabled = true;
+          try { review = await api(path, {}); render(); }
+          catch (error) { message(error.message, true); }
+          finally { button.disabled = false; }
+        } }, 'Generate AI review');
+        tools.append(button);
+      }
+    }).catch((error) => output.replaceChildren(el('p', { class: 'form-error' }, error.message)));
+  }
+  return section;
 }
 
 function renderCase(item) {
@@ -347,6 +407,7 @@ function renderCase(item) {
       el('ul', {}, ...item.issueCodes.map((code) => el('li', {}, code))),
       el('dl', { class: 'evidence-values' }, ...(item.calculations || []).filter(({ amount }) => amount > 0).map(({ label, amount }) =>
         el('div', {}, el('dt', {}, label), el('dd', {}, money(amount, item.currency)))))),
+    insightPanel(item),
     el('section', { class: 'drawer-section' }, el('h3', {}, 'Source evidence'), ...item.evidence.map((row, idx) => evidence(item, row, idx))));
   if (item.needsReview) content.append(el('p', { class: 'demo-note' }, 'Source evidence changed. Review this case again before approving recovery.'));
   if (item.recoveryEvidenceChanged) content.append(el('p', { class: 'demo-note' },
@@ -400,10 +461,14 @@ for (const [target, change] of [['#previous', -100], ['#next', 100]]) {
 $('#template').addEventListener('click', () => download('lossguard-group-template.csv', state.session?.template || state.sample?.template || ''));
 $('#export').addEventListener('click', async () => {
   try {
-    const { counts } = await api('/export', state.filters);
-    const headers = ['Company', 'Currency', 'Exposure minor units', 'Confirmed minor units', 'Recovered minor units', 'Open cases'];
-    const csv = [headers, ...counts.map((row) => [companyName(row.company), row.currency, row.exposure, row.confirmed, row.recovered, row.open])]
-      .map((row) => row.map(csvCell).join(',')).join('\r\n');
+    const { counts, converted } = state.session.authenticated ? await api('/export', state.filters) : state.data;
+    const headers = ['Group basis', 'Company', 'Currency', 'Exposure minor units', 'Confirmed minor units', 'Recovered minor units', 'Open cases', 'FX subtotals excluded'];
+    const rows = counts.map((row) => ['Original', companyName(row.company), row.currency, row.exposure, row.confirmed, row.recovered, row.open, '']);
+    if (converted) {
+      rows.push(...converted.companies.map((row) => ['Reporting', companyName(row.company), converted.currency,
+        row.exposure, row.confirmed, row.recovered, '', row.excluded]));
+    }
+    const csv = [headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
     download('lossguard-group-report.csv', csv);
   } catch (error) { message(error.message, true); }
 });
@@ -414,14 +479,25 @@ $('#sign-out').addEventListener('click', async () => {
 async function start() {
   try {
     state.session = await api('/session');
-    if (!state.session.authenticated) state.sample = await api('/sample');
+    if (!state.session.authenticated) {
+      const [sample, archive] = await Promise.all([api('/sample'), api('/sample/archive').catch(() => null)]);
+      state.sample = sample;
+      state.archiveCheck = archive;
+    }
     state.companies = state.session.authenticated ? state.session.companies : state.sample.companies;
     $('#workspace-mode').textContent = state.session.authenticated ? state.session.name || 'Company workspace' : 'Sample group';
     $('#sample-note').hidden = state.session.authenticated;
     $('#corporate-sign-in').hidden = !state.session.enabled || state.session.authenticated;
-    $('#export').hidden = !state.session.authenticated;
+    $('#export').hidden = false;
+    $('#export').textContent = state.session.authenticated ? 'Export report' : 'Export demo report';
     $('#sign-out').hidden = !state.session.authenticated;
     $('#group-filters').elements.company.append(...state.companies.map((company) => el('option', { value: company.id }, company.name)));
+    const reporting = $('#group-filters').elements.reporting;
+    reporting.append(...Object.keys(state.session.currencies).map((currency) => el('option', { value: currency }, currency)));
+    if (!state.session.authenticated) {
+      reporting.value = 'BDT';
+      state.filters.reporting = 'BDT';
+    }
     $('#status-filter').append(...Object.entries(STATUSES).map(([id, label]) => el('option', { value: id }, label)));
     await refresh();
   } catch (error) { message(error.message, true); }

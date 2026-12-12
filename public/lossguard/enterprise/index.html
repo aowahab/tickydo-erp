@@ -37,10 +37,11 @@
         </div>
         <button id="export" type="button" class="button secondary" hidden>Export report</button>
       </header>
-      <p id="sample-note" class="sample-note" hidden>Sample data for two fictional companies. Corporate sign-in and live source feeds require organization setup.</p>
+      <p id="sample-note" class="sample-note" hidden>Fictional transactions and illustrative FX rates for two companies. Corporate sign-in and live feeds require organization setup.</p>
       <section class="panel company-summary" aria-labelledby="summary-title">
-        <header class="section-header"><div><h2 id="summary-title">Exposure and recovery</h2><p>Amounts are grouped by original transaction currency.</p></div></header>
+        <header class="section-header"><div><h2 id="summary-title">Exposure and recovery</h2><p id="currency-basis">Company rows show original transaction currencies.</p></div></header>
         <div class="metrics" id="group-metrics" aria-live="polite"></div>
+        <div id="fx-details" class="fx-details" hidden></div>
         <div class="table-wrap" tabindex="0" role="region" aria-label="Company exposure and recovery table">
           <table>
             <thead><tr><th scope="col">Company</th><th scope="col">Exposure</th><th scope="col">Confirmed loss</th><th scope="col">Verified recovery</th><th scope="col">Open cases</th></tr></thead>
@@ -54,6 +55,7 @@
           <label><span>Company</span><select name="company" aria-label="Company"><option value="">All companies</option></select></label>
           <label><span>Category</span><select name="category" aria-label="Category"><option value="">All categories</option><option value="invoice">Supplier invoice</option><option value="bank">Bank reconciliation</option><option value="credit">Supplier credit</option></select></label>
           <label><span>Status</span><select name="status" id="status-filter" aria-label="Status"><option value="">All statuses</option></select></label>
+          <label><span>Report currency</span><select name="reporting" aria-label="Report currency"><option value="">Original currencies</option></select></label>
           <label><span>Detected from</span><input name="from" type="date"></label>
           <label><span>Detected through</span><input name="to" type="date"></label>
           <button type="submit" class="button secondary">Apply filters</button>

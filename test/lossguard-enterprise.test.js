@@ -17,7 +17,7 @@ const { processOne } = require('../lib/lossguard-enterprise/feeds');
 
 const ROOT = '/api/lossguard/enterprise';
 const access = {
-  companies: [{ id: 'north', name: 'North company' }, { id: 'south', name: 'South company' }],
+  companies: [{ id: 'north', name: 'North company', aiEnabled: true, aiDailyLimit: 1 }, { id: 'south', name: 'South company' }],
   members: [
     { subject: 'north-owner', name: 'North owner', scopes: { north: ['admin', 'finance', 'reviewer', 'approver'] } },
     { subject: 'north-approver', name: 'North approver', scopes: { north: ['approver'] } },
@@ -93,9 +93,13 @@ test('isolates companies and exercises ingestion, reviewer decisions, and approv
   assert.equal((await hook('event-1', [credit('hook-credit', { amount: 9999 })])).status, 409);
   for (let i = 0; i < 10; i++) if (!await processOne()) break;
   const report = await call('/report', 'group-cfo');
-  assert.deepEqual(report.body.counts.map((row) => row.company), ['north', 'south']);
+  assert.deepEqual([...new Set(report.body.counts.map((row) => row.company))], ['north', 'south']);
   const north = report.body.cases.find((item) => item.company === 'north' && item.category === 'invoice');
   const path = '/company/north/case/' + north.id;
+  const bdt = (await call('/report?reporting=BDT', 'group-cfo')).body;
+  assert.equal(bdt.converted.complete, true);
+  assert.equal(bdt.converted.rates.some((rate) => rate.currency === 'USD'), true);
+  assert.equal((await call('/report?reporting=EUR', 'group-cfo')).body.converted.complete, false);
   assert.equal((await call('/company/south/case/' + north.id, 'south-owner')).status, 404);
   const detail = (await call(path, 'north-owner')).body;
   assert.equal(detail.settlements.length, 1);
@@ -114,6 +118,7 @@ test('isolates companies and exercises ingestion, reviewer decisions, and approv
   assert.equal((await call(path, 'north-owner')).body.recovered, 20000000);
   const exportResult = await call('/export', 'group-cfo', { company: 'north' });
   assert.equal(exportResult.body.counts[0].recovered, '20000000');
+  assert.equal((await call('/report?company=north&reporting=BDT', 'group-cfo')).body.converted.recovered, '20000000');
 
   const correction = exampleData.downloads['sample-manufacturing'].replace('bank,B-326,1,', 'bank,B-326,2,');
   const adjusted = correction.replace('300000', '150000');
@@ -125,6 +130,91 @@ test('isolates companies and exercises ingestion, reviewer decisions, and approv
   const sources = await call('/company/north/sources', 'north-owner');
   const rejectedJob = sources.body.jobs.find((job) => job.source === 'north-credit' && job.result?.rejected === 1);
   assert.equal((await call('/company/north/job/' + rejectedJob.id + '/rejected', 'north-owner')).body.length, 1);
+});
+
+test('FX excludes stale, future and conflicting rates and converts currency precision with exact units', async () => {
+  const { convert } = require('../lib/lossguard-enterprise/fx');
+  const { RATE_SCALE } = require('../lib/lossguard-enterprise/records');
+  const rate = (date, amount) => ({ company: 'north', record: {
+    currency: 'JPY', quote: 'BDT', date, rate: Math.round(amount * RATE_SCALE), reference: 'Treasury ref', version: 1,
+  } });
+  const buckets = [
+    { company: 'north', currency: 'JPY', on: '2026-12-10', exposure: '101', confirmed: '1', recovered: '0' },
+    { company: 'south', currency: 'JPY', on: '2026-12-10', exposure: '101', confirmed: '0', recovered: '0' },
+  ];
+  const result = convert(buckets, [rate('2026-12-09', 0.81), rate('2026-12-11', 0.89)], 'BDT');
+  assert.equal(result.exposure, '8181');
+  assert.equal(result.confirmed, '81');
+  assert.equal(result.complete, false);
+  assert.equal(result.excluded, 1);
+  assert.match(result.missing[0].reason, /No rate/);
+  const conflicting = convert(buckets.slice(0, 1), [rate('2026-12-09', 0.81), rate('2026-12-09', 0.91)], 'BDT');
+  assert.match(conflicting.missing[0].reason, /Conflicting/);
+  assert.match(convert(buckets.slice(0, 1), [rate('2026-11-30', 0.81)], 'BDT').missing[0].reason, /freshness/);
+});
+
+test('archives source bytes in a private encrypted object and detects tampering', async () => {
+  const { createArchive } = require('../lib/lossguard-enterprise/archive');
+  const objects = new Map();
+  const client = {
+    async put(path, data, options) { assert.equal(options.access, 'private'); objects.set(path, data); },
+    async get(path, options) {
+      assert.equal(options.access, 'private');
+      return { statusCode: 200, stream: new Response(objects.get(path)).body };
+    },
+    async list() { return []; },
+  };
+  const backend = createArchive(client, { active: 'v1', keys: new Map([['v1', Buffer.alloc(32, 77)]]) });
+  const row = { raw: 'private synthetic evidence', amount: '1.20' };
+  const job = { company: 'north', id: 'archive-test' };
+  const written = await backend.capture(job, [row], { format: 'text/csv', content: 'private data' });
+  const meta = { ...written, key_id: written.keyId };
+  assert.equal(objects.get(written.pathname).includes(Buffer.from('private synthetic evidence')), false);
+  assert.deepEqual(await backend.row(meta, job.company, job.id, 0), row);
+  assert.equal(await backend.health(), 'private-object');
+  await assert.rejects(backend.row(meta, 'south', job.id, 0), /location/);
+  objects.get(written.pathname)[37] ^= 1;
+  await assert.rejects(backend.row(meta, job.company, job.id, 0));
+});
+
+test('AI reviews send only anonymous case facts, require opt-in and cache authorized responses', async () => {
+  const sample = await call('/sample?reporting=BDT');
+  assert.equal(sample.body.cases.every((item) => item.insight.method === 'ai-sample'), true);
+  assert.equal(sample.body.converted.complete, true);
+  assert.equal((await handle({ method: 'POST', url: '/api/lossguard/demo/archive-check', headers: { 'content-type': 'application/json' } })).status, 401);
+  const report = await call('/report?company=north', 'group-cfo');
+  const item = report.body.cases.find((entry) => entry.category === 'invoice');
+  const path = '/company/north/case/' + item.id + '/insight';
+  assert.equal((await call(path, 'north-owner')).body.method, 'rules');
+  assert.equal((await call(path, 'north-owner', {})).status, 503);
+  assert.equal((await call(path, 'group-cfo', {})).status, 403);
+  const originalFetch = globalThis.fetch;
+  process.env.AI_GATEWAY_API_KEY = 'mock-gateway-credential';
+  let sent = 0;
+  globalThis.fetch = async (url, options) => {
+    sent++;
+    assert.equal(url, 'https://ai-gateway.vercel.sh/v1/chat/completions');
+    const body = JSON.parse(options.body);
+    assert.equal(body.providerOptions.gateway.zeroDataRetention, true);
+    const caseFacts = JSON.parse(body.messages[1].content);
+    assert.deepEqual(Object.keys(caseFacts).sort(), ['bankOrCreditEvidence', 'category', 'evidenceTypes', 'issues']);
+    assert.equal(options.body.includes('Demo Industrial Supplies'), false);
+    assert.equal(options.body.includes('INV-2401'), false);
+    const demoReview = sample.body.cases.find((entry) => entry.category === 'invoice').insight;
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(demoReview) } }] });
+  };
+  try {
+    const review = await call(path, 'north-owner', {});
+    assert.equal(review.status, 200);
+    assert.equal(review.body.method, 'ai');
+    assert.equal((await call(path, 'north-owner', {})).body.en.summary, review.body.en.summary);
+    const other = report.body.cases.find((entry) => entry.id !== item.id);
+    assert.equal((await call('/company/north/case/' + other.id + '/insight', 'north-owner', {})).status, 429);
+    assert.equal(sent, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete process.env.AI_GATEWAY_API_KEY;
+  }
 });
 
 test('pull worker advances the page checkpoint and keeps authorization off arbitrary redirects', async () => {

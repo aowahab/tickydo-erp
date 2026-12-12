@@ -31,9 +31,20 @@
 .status.confirmed, .status.partial { background: #e3f2ec; color: #126355; }
 .status.new, .status.pending { background: #fbeee1; color: #883d1f; }
 .status.investigating { background: #e8f0f7; color: #315773; }
+.fx-details { margin: 0 19px 14px; padding: 9px 12px; background: #eef5f0; border: 1px solid #dbe7de; border-radius: 8px; font-size: 12px; }
+.fx-details.incomplete { background: #fbf0e7; border-color: #efdfd2; }
+.fx-details summary { margin-top: 5px; cursor: pointer; }
+.fx-details ul { margin: 5px 0 0; padding-left: 19px; }
+.ai-review { padding: 12px; border: 1px solid #d7e7e0; background: #f5faf7; border-radius: 9px; }
+.ai-review li + li { margin-top: 4px; }
+.ai-review .review-tools { display: flex; justify-content: space-between; gap: 7px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+.ai-review .review-tools select { width: auto; min-height: 30px; font-size: 12px; }
+.ai-review .review-meta { display: block; color: var(--muted); font-size: 11px; }
+.ai-review ol { padding-left: 20px; margin: 7px 0 2px; }
 @media (max-width: 620px) {
   .enterprise .topbar { flex-wrap: wrap; }
   .enterprise .company-summary .metrics { margin-inline: 12px; }
+  .fx-details { margin-inline: 12px; }
   .enterprise .filters label { max-width: 100%; }
   .feed-actions { padding-inline: 12px; }
 }
