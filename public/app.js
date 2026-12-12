@@ -782,7 +782,7 @@ function renderShell() {
       { class: 'shell' },
       h('header', { class: 'shellbar' }, menuBtn, h('div', { class: 'brand' }, h('div', { class: 'logo' }, 'T'), state.settings.company), h('div', { class: 'app-title' }, 'Finance (FI)'), h('div', { class: 'spacer' }), state.session && state.session.mode === 'password' ? h('button', { class: 'ghost small', onclick: on(async () => { await api('/api/logout', { method: 'POST' }); location.hash = ''; location.reload(); }) }, 'Sign out') : h('span', { class: 'muted', style: 'font-size:12px;color:#8fa3b5' }, 'Local mode')),
       h('div', { class: 'layout' }, side, h('main', { id: 'view' })),
-      h('footer', { style: 'padding:14px;text-align:center' }, h('a', { href: '/tickyone/index.html' }, 'TickyOne'))
+      h('footer', { style: 'padding:14px;text-align:center' }, h('a', { href: '/tickyone/index.html' }, 'TickyOne'), ' · ', h('a', { href: '/lossguard' }, 'LossGuard AI'))
     )
   );
 }
@@ -845,7 +845,7 @@ function showLogin(mode, needUser) {
     h('button', { class: 'primary', type: 'submit' }, 'Sign in')
   );
   $('#app').replaceChildren(
-    h('div', { class: 'login' }, h('div', { class: 'card' }, h('div', { class: 'logo' }, 'T'), h('h1', null, 'Tickydo ERP'), h('div', { class: 'muted' }, 'Finance module'), locked ? h('div', { class: 'callout warn', style: 'margin-top:16px' }, 'This server is locked. Set the APP_PASSWORD environment variable and redeploy to enable sign-in.') : form))
+    h('div', { class: 'login' }, h('div', { class: 'card' }, h('div', { class: 'logo' }, 'T'), h('h1', null, 'Tickydo ERP'), h('div', { class: 'muted' }, 'Finance module'), h('p', null, h('a', { href: '/lossguard' }, 'Open LossGuard AI')), locked ? h('div', { class: 'callout warn', style: 'margin-top:16px' }, 'This server is locked. Set the APP_PASSWORD environment variable and redeploy to enable sign-in.') : form))
   );
   if (!locked) (user || pw).focus();
 }

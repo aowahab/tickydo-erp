@@ -12,6 +12,10 @@
     "node": ">=22"
   },
   "dependencies": {
-    "pg": "^8.13.0"
+    "csv-parse": "7.0.3",
+    "pg": "^8.13.0",
+    "read-excel-file": "9.3.26",
+    "saxen": "11.2.0",
+    "yauzl": "3.4.0"
   }
 }

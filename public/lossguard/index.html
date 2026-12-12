@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#102e27">
+  <title>LossGuard AI · Tickydo ERP</title>
+  <link rel="stylesheet" href="/lossguard/style.css">
+  <script defer src="/lossguard/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to dashboard</a>
+  <aside class="sidebar" aria-label="LossGuard navigation">
+    <a href="/lossguard" class="brand"><span class="brand-symbol" aria-hidden="true">◈</span><span>LossGuard <b>AI</b><small>Tickydo ERP</small></span></a>
+    <nav>
+      <a href="#overview" data-section="overview" aria-current="location"><span aria-hidden="true">▦</span>Overview</a>
+      <a href="#cases" data-section="cases"><span aria-hidden="true">▤</span>Case queue</a>
+      <a href="#imports" data-section="imports"><span aria-hidden="true">↑</span>Imports</a>
+    </nav>
+    <div class="sidebar-footer"><a href="/" class="back"><span aria-hidden="true">←</span> Back to ERP</a></div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar">
+      <span class="breadcrumb">Finance <span aria-hidden="true">/</span> <strong>LossGuard AI</strong></span>
+      <div class="top-actions"><span id="mode" class="mode">Loading</span><button class="button secondary" id="switch" type="button" disabled>Open workspace</button></div>
+    </header>
+    <main id="main" tabindex="-1">
+      <section id="overview" aria-labelledby="overview-title">
+        <header class="intro">
+          <div><h1 id="overview-title">Loss overview</h1><p>Find, investigate and recover financial leakage.</p></div>
+          <button class="button primary" data-import type="button"><span aria-hidden="true">↑</span> Import data</button>
+        </header>
+        <div class="metrics" id="metrics" aria-label="Exposure metrics" aria-live="polite"></div>
+        <section class="panel exposure-breakdown" aria-labelledby="breakdown-title">
+          <header class="section-header">
+            <div><h2 id="breakdown-title">Exposure by leak type</h2><p>Select a category to filter the case queue.</p></div>
+            <span id="severity" class="severity" tabindex="0" title="Open exposure: High at ৳10 lakh, Elevated at ৳1 lakh, Low below ৳1 lakh, Clear at zero."></span>
+          </header>
+          <div id="breakdown" class="breakdown"></div>
+        </section>
+      </section>
+
+      <section id="cases" class="panel cases" aria-labelledby="cases-title">
+        <header class="section-header">
+          <div><h2 id="cases-title">Case queue</h2><p id="case-description">Review the evidence and follow cases through to recovery.</p></div>
+        </header>
+        <form class="filters" role="search">
+          <label class="search"><span class="sr-only">Search cases</span><input id="query" type="search" placeholder="Search cases, owners…" autocomplete="off"></label>
+          <label><span class="sr-only">Leak type</span><select id="type"><option value="">All leak types</option></select></label>
+          <label><span class="sr-only">Case status</span><select id="status"><option value="">All statuses</option></select></label>
+        </form>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Case queue table">
+          <table>
+            <thead><tr><th scope="col">Case</th><th scope="col">Leak type</th><th scope="col">Exposure</th><th scope="col">Recovered</th><th scope="col">Evidence</th><th scope="col">Owner</th><th scope="col">Status</th></tr></thead>
+            <tbody id="case-rows"></tbody>
+          </table>
+        </div>
+        <footer id="pagination" class="pagination"></footer>
+      </section>
+
+      <section id="imports" class="panel" aria-labelledby="imports-title">
+        <header class="section-header">
+          <div><h2 id="imports-title">Imports</h2><p>Scan a CSV file or the first sheet of an Excel workbook.</p></div>
+          <div class="section-actions"><button id="scan" class="button secondary" type="button" hidden>Run scan</button><button class="button secondary" data-import type="button">Import data</button></div>
+        </header>
+        <div id="import-list" class="import-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="case-dialog" class="drawer" aria-labelledby="case-title">
+    <div id="case-detail"></div>
+  </dialog>
+
+  <dialog id="import-dialog" class="modal" aria-labelledby="import-title">
+    <div class="modal-content">
+      <header class="modal-header"><div><h2 id="import-title">Import &amp; scan</h2><p>Scan payments, purchases, discounts, stock and supplier credits.</p></div><button class="button icon close" type="button" data-close aria-label="Close">×</button></header>
+      <div class="downloads"><button class="link-button" id="template" type="button">Download CSV template</button><button class="link-button" id="sample" type="button">Download sample data</button></div>
+      <details><summary>View required columns</summary><ul class="template-guide">
+        <li>All rows need <code>type</code>, <code>record_id</code> and <code>date</code> (YYYY-MM-DD). Use a unique record ID within each row type.</li>
+        <li><strong>payment</strong> · vendor, invoice, amount, approved_amount (optional)</li>
+        <li><strong>purchase</strong> · vendor, invoice, item, unit_price, benchmark_unit_price, quantity</li>
+        <li><strong>discount</strong> · invoice, amount (gross sales), discount_pct, approved_discount_pct</li>
+        <li><strong>stock</strong> · item, location, expected_qty, counted_qty, unit_cost</li>
+        <li><strong>credit</strong> · vendor, invoice, amount, claimed_amount, due_date</li>
+        <li>Use BDT and unformatted numbers. Enter 10 for 10%. Format IDs as text to preserve leading zeros.</li>
+      </ul></details>
+      <form id="import-form">
+        <label class="upload">
+          <strong>Choose a spreadsheet</strong><span>CSV or .xlsx · up to 700 KB and 5,000 rows</span>
+          <input name="file" type="file" accept=".csv,.xlsx" required>
+        </label>
+        <p class="form-error" id="import-error" role="alert"></p>
+        <button class="button primary" id="upload-submit" type="submit">Upload and scan</button>
+      </form>
+      <div id="import-auth" hidden><p>Open your workspace to import files. The public demo uses fictional data.</p><button class="button primary" id="import-sign-in" type="button">Open workspace</button></div>
+    </div>
+  </dialog>
+
+  <dialog id="login-dialog" class="modal" aria-labelledby="login-title">
+    <form id="login-form" class="modal-content">
+      <header class="modal-header"><div><h2 id="login-title">Open your workspace</h2><p>Use your Tickydo ERP credentials.</p></div><button class="button icon close" type="button" data-close aria-label="Close">×</button></header>
+      <label id="username-label">Username<input id="username" name="username" autocomplete="username"></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <p class="form-error" id="login-error" role="alert"></p>
+      <button class="button primary" type="submit">Sign in</button>
+    </form>
+  </dialog>
+  <div id="notice" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

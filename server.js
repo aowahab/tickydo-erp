@@ -58,7 +58,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    const file = path.normalize(path.join(PUBLIC, urlPath === '/' ? 'index.html' : urlPath));
+    const page = { '/': 'index.html', '/lossguard': 'lossguard/index.html', '/lossguard/': 'lossguard/index.html' };
+    const file = path.normalize(path.join(PUBLIC, page[urlPath] || urlPath));
     if (!file.startsWith(PUBLIC + path.sep) && file !== PUBLIC) {
       res.writeHead(403).end('Forbidden');
       return;

@@ -29,6 +29,21 @@ npm test            # backend logic tests
 
 Local mode stores data in `data/erp.db` and has no login. Set `APP_PASSWORD` to require one.
 
+## LossGuard AI
+
+Open `/lossguard` to explore the fictional demo or sign in to the ERP workspace. Download the
+CSV template or sample from **Import data**. Upload a UTF-8 CSV or the first sheet of an Excel
+`.xlsx` file. Use BDT, the column names shown in the import dialog, and a stable record ID
+within each row type. Exact reimports are skipped. An existing record ID with changed data
+cancels the import so earlier evidence remains intact.
+
+The scan flags repeated supplier payments, payments above approval, prices above a supplied
+benchmark, discounts above approval, stock discrepancies, and overdue supplier credit balances.
+Each case includes the source rows, the calculation behind the exposure, and an activity trail.
+Review the evidence before counting a potential exposure as recovered. Assign an owner,
+record recovery amounts and notes, and close or dismiss the case from the queue. Run another
+scan when supplier credits become overdue after an import.
+
 ## Deploy on Vercel
 
 1. Push this project to the GitHub repo connected to the Vercel project.

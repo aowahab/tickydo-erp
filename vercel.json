@@ -1,6 +1,9 @@
 {
   "outputDirectory": "public",
-  "rewrites": [{ "source": "/api/(.*)", "destination": "/api/index.js" }],
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index.js" },
+    { "source": "/lossguard", "destination": "/lossguard/index.html" }
+  ],
   "headers": [
     {
       "source": "/(.*)",
