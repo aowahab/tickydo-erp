@@ -1,5 +1,7 @@
 # Tickydo ERP - Finance (FI)
 
+For TickyOne, use [AGENTS.md](AGENTS.md) as the sole master plan and [TICKYONE.md](TICKYONE.md) for assessment links. This README describes Finance.
+
 A working, SAP S/4HANA-style Finance module: chart of accounts, double-entry journal with
 document numbers and reversals, period locking, and the core financial reports.
 

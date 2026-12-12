@@ -1,5 +1,7 @@
 # Tickydo ERP: Next Steps Checklist
 
+Historical Finance hand-off only. For TickyOne, follow [AGENTS.md](AGENTS.md). Check the [current assessment](docs/p0/assessment.md) before relying on historical branch descriptions.
+
 Written 2026-11-11. This file is the hand-off: the person (Abdul) can follow the "You" items,
 and Claude can pick up the "Claude" items in a later session by reading this file first.
 
