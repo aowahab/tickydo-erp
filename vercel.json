@@ -5,9 +5,11 @@
     { "source": "/:legacy(index.html|app.js|style.css)", "has": [{ "type": "host", "value": "lossguard-ai.vercel.app" }], "destination": "/", "permanent": false },
     { "source": "/tickyone/:path*", "has": [{ "type": "host", "value": "lossguard-ai.vercel.app" }], "destination": "/", "permanent": false }
   ],
+  "crons": [{ "path": "/api/lossguard/enterprise/cron", "schedule": "0 22 * * *" }],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index.js" },
-    { "source": "/lossguard", "destination": "/lossguard/index.html" }
+    { "source": "/lossguard", "destination": "/lossguard/index.html" },
+    { "source": "/lossguard/enterprise", "destination": "/lossguard/enterprise/index.html" }
   ],
   "headers": [
     {

@@ -1,0 +1,39 @@
+.enterprise .topbar { justify-content: space-between; }
+.enterprise .top-actions { justify-content: flex-end; }
+.enterprise .intro { align-items: center; }
+.sample-note { padding: 10px 13px; margin-bottom: 14px; background: #f4ecdb; border: 1px solid #eadebe; border-radius: 8px; color: #664a22; }
+.company-summary { overflow: hidden; }
+.company-summary .metrics { margin: 0 19px 15px; }
+.enterprise .metric strong { letter-spacing: -.04em; }
+.enterprise .filters { align-items: end; }
+.enterprise .filters label { display: flex; flex-direction: column; gap: 4px; font-weight: 650; font-size: 11px; color: var(--muted); }
+.enterprise .filters input, .enterprise .filters select { font-size: 12px; min-height: 33px; }
+.enterprise .filters .button { padding: 7px 9px; font-size: 12px; }
+.enterprise .drawer { width: min(580px, 100vw); }
+.enterprise .case-amounts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.enterprise .case-amounts strong { font-size: 14px; }
+.enterprise .case-amounts small { font-size: 10px; }
+.enterprise .drawer-section ul { padding-left: 18px; margin: 0; }
+.enterprise .drawer-section li + li { margin-top: 4px; }
+.enterprise .evidence-row summary { list-style: none; }
+.enterprise .evidence-row pre { white-space: pre-wrap; word-break: break-word; background: #f4f7f3; padding: 9px; font-size: 11px; }
+.enterprise .case-form { display: grid; gap: 8px; }
+.enterprise .case-form button { justify-self: start; }
+.enterprise .case-meta { word-break: break-word; }
+.feed-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 10px 19px; border-top: 1px solid var(--line); }
+.feed-actions form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.feed-actions input[type=file] { max-width: 240px; }
+.feed-state { color: #175e50; }
+.feed-error { color: #8b4528; }
+.job-detail { margin: 8px 19px; }
+.job-detail summary { font-size: 12px; }
+.job-detail ul { margin: 5px 0; }
+.status.confirmed, .status.partial { background: #e3f2ec; color: #126355; }
+.status.new, .status.pending { background: #fbeee1; color: #883d1f; }
+.status.investigating { background: #e8f0f7; color: #315773; }
+@media (max-width: 620px) {
+  .enterprise .topbar { flex-wrap: wrap; }
+  .enterprise .company-summary .metrics { margin-inline: 12px; }
+  .enterprise .filters label { max-width: 100%; }
+  .feed-actions { padding-inline: 12px; }
+}

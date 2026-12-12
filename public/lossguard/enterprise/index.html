@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#102e27">
+  <title>Group workspace · LossGuard AI</title>
+  <link rel="stylesheet" href="/lossguard/style.css">
+  <link rel="stylesheet" href="/lossguard/enterprise/style.css">
+  <script defer src="/lossguard/enterprise/app.js"></script>
+</head>
+<body class="enterprise">
+  <a class="skip" href="#dashboard">Skip to dashboard</a>
+  <aside class="sidebar" aria-label="Group navigation">
+    <a href="/lossguard" class="brand"><span class="brand-symbol" aria-hidden="true">◈</span><span>LossGuard <b>AI</b></span></a>
+    <nav>
+      <a href="#dashboard"><span aria-hidden="true">▦</span>Overview</a>
+      <a href="#cases"><span aria-hidden="true">▤</span>Case queue</a>
+      <a href="#connections"><span aria-hidden="true">↗</span>Data feeds</a>
+    </nav>
+  </aside>
+  <div class="workspace">
+    <header class="topbar">
+      <span id="workspace-mode" class="mode">Loading</span>
+      <div class="top-actions">
+        <a href="/lossguard" class="button secondary">Loss overview</a>
+        <a id="corporate-sign-in" class="button primary" href="/api/lossguard/enterprise/login" hidden>Corporate sign-in</a>
+        <button type="button" id="sign-out" class="button secondary" hidden>Sign out</button>
+      </div>
+    </header>
+    <main id="dashboard" tabindex="-1">
+      <header class="intro">
+        <div>
+          <h1>Group workspace</h1>
+          <p>Monitor supplier payments, review exceptions and verify recovery across companies.</p>
+        </div>
+        <button id="export" type="button" class="button secondary" hidden>Export report</button>
+      </header>
+      <p id="sample-note" class="sample-note" hidden>Sample data for two fictional companies. Corporate sign-in and live source feeds require organization setup.</p>
+      <section class="panel company-summary" aria-labelledby="summary-title">
+        <header class="section-header"><div><h2 id="summary-title">Exposure and recovery</h2><p>Amounts are grouped by original transaction currency.</p></div></header>
+        <div class="metrics" id="group-metrics" aria-live="polite"></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Company exposure and recovery table">
+          <table>
+            <thead><tr><th scope="col">Company</th><th scope="col">Exposure</th><th scope="col">Confirmed loss</th><th scope="col">Verified recovery</th><th scope="col">Open cases</th></tr></thead>
+            <tbody id="group-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <section id="cases" class="panel" aria-labelledby="cases-title">
+        <header class="section-header"><div><h2 id="cases-title">Case queue</h2><p>Open a case to see the source records and how the amount was calculated.</p></div></header>
+        <form id="group-filters" class="filters">
+          <label><span>Company</span><select name="company" aria-label="Company"><option value="">All companies</option></select></label>
+          <label><span>Category</span><select name="category" aria-label="Category"><option value="">All categories</option><option value="invoice">Supplier invoice</option><option value="bank">Bank reconciliation</option><option value="credit">Supplier credit</option></select></label>
+          <label><span>Status</span><select name="status" id="status-filter" aria-label="Status"><option value="">All statuses</option></select></label>
+          <label><span>Detected from</span><input name="from" type="date"></label>
+          <label><span>Detected through</span><input name="to" type="date"></label>
+          <button type="submit" class="button secondary">Apply filters</button>
+        </form>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Case results table">
+          <table>
+            <thead><tr><th scope="col">Case</th><th scope="col">Company</th><th scope="col">Category</th><th scope="col">Exposure</th><th scope="col">Owner</th><th scope="col">Status</th></tr></thead>
+            <tbody id="case-rows"></tbody>
+          </table>
+        </div>
+        <div class="pagination" id="group-pagination" hidden>
+          <span id="page-range"></span>
+          <div class="page-actions"><button id="previous" type="button" class="button secondary">Previous</button><button id="next" type="button" class="button secondary">Next</button></div>
+        </div>
+      </section>
+      <section id="connections" class="panel" aria-labelledby="feed-title">
+        <header class="section-header"><div><h2 id="feed-title">Data feeds</h2><p>See the latest sync, validation exceptions and source freshness.</p></div>
+          <button type="button" class="button secondary" id="template">Download template</button>
+        </header>
+        <div id="feed-content"></div>
+      </section>
+    </main>
+  </div>
+  <dialog id="case-dialog" class="drawer" aria-labelledby="case-title"><div id="case-detail"></div></dialog>
+  <div id="notice" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
