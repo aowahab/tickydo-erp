@@ -44,6 +44,10 @@ Review the evidence before counting a potential exposure as recovered. Assign an
 record recovery amounts and notes, and close or dismiss the case from the queue. Run another
 scan when supplier credits become overdue after an import.
 
+Set `LOSSGUARD_STORE_DSN` to a pooled Postgres URL to give LossGuard its own database.
+The tables initialize on first use. `GET /api/lossguard/health` checks connectivity without
+returning workspace data.
+
 ## Deploy on Vercel
 
 1. Push this project to the GitHub repo connected to the Vercel project.

@@ -107,7 +107,7 @@ function showCases() {
     const dot = node('span', { class: 'type-dot', 'aria-hidden': 'true' });
     dot.style.backgroundColor = color;
     const title = node('button', { type: 'button', class: 'case-link', click: () => openCase(item.id) },
-      item.title, node('small', {}, item.code));
+      item.title, node('small', {}, item.sample ? `${item.code} · Sample` : item.code));
     return node('tr', {}, node('th', { scope: 'row' }, title), node('td', {}, dot, label),
       node('td', { class: 'numeric' }, money(item.exposure)),
       node('td', { class: 'numeric' }, money(item.recovered)),
@@ -144,6 +144,7 @@ function render(data, demo) {
   state.data = data;
   state.demo = demo;
   $('#mode').textContent = demo ? 'Demo · fictional data' : 'Private workspace';
+  $('#sample-workspace').hidden = demo || !data.cases.some((item) => item.sample);
   $('#mode').classList.toggle('private', !demo);
   $('#switch').textContent = demo ? 'Open workspace' : 'View demo';
   $('#switch').disabled = false;
@@ -263,7 +264,8 @@ function renderCase(item) {
   });
   const close = node('button', { class: 'button icon close', type: 'button', 'aria-label': 'Close case', click: () => $('#case-dialog').close() }, '×');
   $('#case-detail').replaceChildren(
-    node('header', { class: 'drawer-header' }, node('div', {}, node('p', { class: 'case-meta' }, `${item.code} · ${TYPES[item.type][0]}`),
+    node('header', { class: 'drawer-header' }, node('div', {}, node('p', { class: 'case-meta' },
+      `${item.code} · ${TYPES[item.type][0]}${item.evidence.some(({ source }) => source.sample) ? ' · Sample' : ''}`),
       node('h2', { id: 'case-title' }, item.title)), close),
     node('div', { class: 'drawer-content' },
       node('div', { class: 'case-overview' }, pill(item.status), node('span', {}, `Owner · ${item.owner}`)),

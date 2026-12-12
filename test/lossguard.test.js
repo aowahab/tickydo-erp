@@ -23,6 +23,7 @@ test('imports all six rules, deduplicates retries, and keeps an auditable recove
   assert.deepEqual(await loss.runScan(), { flagged: 0 });
 
   const workspace = await loss.workspace();
+  assert.equal(workspace.cases.every(({ sample }) => sample), true);
   const duplicate = workspace.cases.find(({ type }) => type === 'duplicate');
   const item = await loss.detail(duplicate.id);
   assert.equal(item.evidence.length, 2);
@@ -36,9 +37,11 @@ test('imports all six rules, deduplicates retries, and keeps an auditable recove
   assert.equal((await loss.workspace()).totals.recovered, 125050);
   await assert.rejects(loss.update(item.id, { ...draft, note: 'Stale change' }), /This case changed/);
 
-  const newer = sample.csv.replace('1250000,1250000', '1250001,1250000');
+  const real = sample.csv.replace('1250000,1250000', '1250001,1250000');
+  assert.equal((await loss.runScan(file(real))).added, 21);
+  const newer = real.replace('1250001,1250000', '1250002,1250000');
   await assert.rejects(loss.runScan(file(newer)), /already exists with different values/);
-  assert.equal((await loss.workspace()).imports.length, 2);
+  assert.equal((await loss.workspace()).imports.length, 3);
 });
 
 test('keeps private case data behind the ERP session and offers an isolated public demo', async () => {
