@@ -1,121 +1,912 @@
-'use strict';
-
-const key = 'tickyone.demo.v1';
-const data = JSON.parse(sessionStorage.getItem(key)) || {
-  people: [
-    {name:'Mira Khan', role:'Payroll officer', question:'How would you verify an overtime claim?', answer:'Compare approved shifts with attendance and the payroll register.'},
-    {name:'Arif Das', role:'Sales executive', question:'How would you follow up with a new retailer?'}
-  ],
-  payments: [{id:'EMP-01', month:'2026-01', amount:35000, hours:48}]
+"use strict";
+const $ = (q) => document.querySelector(q);
+const el = (tag, ...items) => {
+  const n = document.createElement(tag);
+  n.append(...items.flat().filter((x) => x != null));
+  return n;
 };
-const panel = document.querySelector('#panel');
-let page = 'hire';
-
-function element(tag, ...children) {
-  const node = document.createElement(tag);
-  node.append(...children);
-  return node;
+const box = (cls, ...items) => {
+  const n = el("div", ...items);
+  n.className = cls;
+  return n;
+};
+const btn = (label, fn, cls = "") => {
+  const b = el("button", label);
+  b.type = "button";
+  b.onclick = fn;
+  b.className = cls;
+  return b;
+};
+function select(values, value) {
+  const s = el("select");
+  for (const item of values) {
+    const [id, label] = Array.isArray(item) ? item : [item, item];
+    s.add(new Option(label, id));
+  }
+  if (value != null) s.value = value;
+  return s;
 }
-
-function flags(payment, rows) {
-  const reasons = [];
-  if (payment.hours > 40) reasons.push('Over 40 hours');
-  if (rows.some(other => other !== payment && other.id === payment.id &&
-      other.month === payment.month && other.amount === payment.amount)) reasons.push('Possible duplicate');
-  return reasons;
+const money = (x) => "৳" + x.toLocaleString("en-IN");
+const today = new Date().toLocaleDateString("sv-SE", {
+  timeZone: "Asia/Dhaka",
+});
+const month = today.slice(0, 7);
+const demo = { name: "Sandbox HR", role: "demo" };
+const key = "tickyone.group.v2";
+function seed() {
+  const d = HR.empty();
+  ["Delta Foods", "River Retail", "Orchid Health"].forEach((company, i) => {
+    const add = (a, v) => HR.apply(d, demo, a, { company, ...v });
+    add("company");
+    for (let j = 0; j < 4; j++) {
+      const unit = ["Factory", "Retail", "Field", "Corporate"][j];
+      add("staff", {
+        code: "BD-" + (101 + i * 4 + j),
+        name: [
+          "Nadia Islam",
+          "Karim Ali",
+          "Muna Akter",
+          "Hasan Ahmed",
+          "Sumaiya Noor",
+          "Tariq Khan",
+          "Rafi Das",
+          "Sara Rahman",
+          "Fahim Alam",
+          "Lina Roy",
+          "Sadia Haque",
+          "Anik Saha",
+        ][i * 4 + j],
+        role: ["Supervisor", "Associate", "Representative", "Analyst"][j],
+        unit,
+        department: ["Production", "Operations", "Sales", "Finance"][j],
+        site: ["Gazipur", "Dhaka", "Sylhet", "Banani"][j],
+        start: "2025-01-01",
+        salary: 30000 + j * 7000 + i * 1500,
+        rate: 150,
+        allowance: 16,
+      });
+      const employee = d.staff[0].id;
+      if (i === 1 && j === 3) continue;
+      add("activate", { id: employee, documents: "Sample verification" });
+      if (j === 2)
+        add("leave", {
+          employee,
+          start: today,
+          end: today,
+          reason: "Personal",
+        });
+      else
+        add("time", {
+          employee,
+          start: today,
+          hours: 8 + j,
+          ot: j,
+          shift: "Day",
+        });
+      if (j === 0)
+        add("learn", {
+          employee,
+          title: "Site induction",
+          target: "Safety checklist",
+          due: today,
+        });
+      if (j === 1)
+        add("goals", {
+          employee,
+          title: "Inventory accuracy",
+          target: "99%",
+          due: today,
+        });
+    }
+    add("hire", {
+      name: ["Naila Khan", "Bijoy Sen", "Dia Islam"][i],
+      role: "Officer",
+      question: "How would you handle an incorrect timesheet?",
+    });
+  });
+  return d;
 }
-
-function form(fields, submit, save) {
-  const node = element('form');
-  for (const [name, label, type = 'text', max] of fields) {
-    const input = element(type === 'textarea' ? 'textarea' : 'input');
-    if (type !== 'textarea') input.type = type;
+let db = JSON.parse(sessionStorage.getItem(key)) || seed(),
+  user = demo,
+  token = "",
+  revision,
+  company = "",
+  page = "Overview",
+  search = "";
+const dialog = $("dialog"),
+  view = $("section");
+const rows = (k) => db[k].filter((x) => !company || x.company === company);
+const person = (id) => db.staff.find((x) => x.id === id);
+const identity = (s) => s.code + " · " + s.name;
+const canReview = () => ["reviewer", "demo"].includes(user.role);
+const canWrite = () => ["hr", "demo"].includes(user.role);
+async function request(secret, body) {
+  const res = await fetch("/api/tickyone", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + secret,
+    },
+    body: JSON.stringify(body),
+  });
+  const result = await res.json();
+  if (!res.ok) throw Error(result.error);
+  ({ data: db, user, revision } = result);
+  token = secret;
+}
+async function save(action, values) {
+  if (token) await request(token, { action, values, revision });
+  else {
+    const next = structuredClone(db);
+    HR.apply(
+      next,
+      ["approve", "reject", "release", "settle"].includes(action)
+        ? { ...demo, name: "Sandbox reviewer" }
+        : demo,
+      action,
+      values,
+    );
+    sessionStorage.setItem(key, JSON.stringify(next));
+    db = next;
+  }
+}
+function modal(title, fields, submit, summary = "") {
+  const form = el("form", el("h2", title), el("p", summary));
+  const error = el("output");
+  for (const [name, label, type = "text", value] of fields) {
+    const input = Array.isArray(type) ? select(type, value) : el("input");
+    if (!Array.isArray(type)) {
+      input.type = type;
+      input.value = value ?? "";
+      if (type === "number") input.min = 0;
+    }
     input.name = name;
     input.required = true;
-    input.maxLength = 2000;
-    if (type === 'number') {
-      input.min = name === 'amount' ? 1 : 0;
-      input.max = max;
-    }
-    input.oninput = () => input.setCustomValidity('');
-    node.append(element('label', label, input));
+    form.append(el("label", label, input));
   }
-  node.append(element('button', submit));
-  node.onsubmit = event => {
-    event.preventDefault();
-    const values = {};
-    for (const input of node.elements) {
-      if (!input.name) continue;
-      if (!input.value.trim()) {
-        input.setCustomValidity('Enter a value');
-        return input.reportValidity();
-      }
-      values[input.name] = input.type === 'number' ? input.valueAsNumber : input.value.trim();
+  const ok = el("button", "Confirm");
+  ok.className = "primary";
+  form.append(
+    error,
+    box(
+      "actions",
+      btn("Cancel", () => dialog.close()),
+      ok,
+    ),
+  );
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    ok.disabled = true;
+    const v = Object.fromEntries(new FormData(form));
+    for (const n of form.elements)
+      if (n.type === "number") v[n.name] = n.valueAsNumber;
+    try {
+      await submit(v);
+      dialog.close();
+      render();
+    } catch (err) {
+      error.textContent = err.message;
+    } finally {
+      ok.disabled = false;
     }
-    save(values);
-    sessionStorage.setItem(key, JSON.stringify(data));
+  };
+  dialog.replaceChildren(form);
+  dialog.showModal();
+}
+const companies = () => rows("companies").map((c) => c.company);
+const active = () => rows("staff").filter((s) => s.status === "Active");
+function edit(label, action, fields = [], record = null, employee = false) {
+  const extra = record
+    ? []
+    : employee
+      ? [
+          [
+            "employee",
+            "Employee",
+            active().map((s) => [s.id, identity(s) + " · " + s.company]),
+          ],
+        ]
+      : [["company", "Company", companies()]];
+  modal(
+    label,
+    [...extra, ...fields],
+    (v) =>
+      save(action, {
+        ...v,
+        id: record?.id,
+        company: record?.company || person(v.employee)?.company || v.company,
+      }),
+    record
+      ? [
+          record.company,
+          record.employee ? identity(person(record.employee)) : record.name,
+          record.question,
+          record.answer,
+          record.net != null ? money(record.net) : "",
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : "",
+  );
+}
+function table(title, headers, records) {
+  return el(
+    "article",
+    el("h2", title + " · " + records.length),
+    records.length
+      ? box(
+          "scroll",
+          el(
+            "table",
+            el(
+              "thead",
+              el(
+                "tr",
+                headers.map((x) => el("th", x)),
+              ),
+            ),
+            el(
+              "tbody",
+              records.map((row) =>
+                el(
+                  "tr",
+                  row.map((x) => el("td", x)),
+                ),
+              ),
+            ),
+          ),
+        )
+      : el("p", "No records in this view."),
+  );
+}
+function go(next) {
+  page = next;
+  search = "";
+  render();
+}
+const groups = {
+  GROUP: ["Overview", "Companies", "Employees", "Onboarding"],
+  TALENT: ["Recruitment", "Examinations", "Performance", "Training"],
+  OPERATIONS: [
+    "Self-service",
+    "Attendance",
+    "Leave",
+    "Payroll",
+    "Payslips",
+    "Exits",
+  ],
+  CONTROL: ["Audit"],
+};
+const staffFields = [
+  ["code", "Employee ID"],
+  ["unit", "Workforce", ["Factory", "Retail", "Field", "Corporate"]],
+  ["site", "Site / outlet"],
+  ["department", "Department"],
+  ["start", "Joining date", "date", today],
+  ["salary", "Monthly base · BDT", "number"],
+  ["rate", "Overtime rate per hour · BDT", "number"],
+  ["allowance", "Annual leave days", "number"],
+];
+const names = [
+  ["name", "Full name"],
+  ["role", "Position"],
+];
+const amount = (key, label) => [key, label, "number", 0];
+const day = (key, label) => [key, label, "date", today];
+function slip(p) {
+  const s = person(p.employee);
+  dialog.replaceChildren(
+    el("h2", p.company + " · Payslip"),
+    el("p", identity(s) + " · " + p.month),
+    ...["base", "overtime", "benefits", "tax", "deductions", "net"].map((k) =>
+      box("line", k, money(p[k])),
+    ),
+    btn("Print", () => window.print()),
+    btn("Close", () => dialog.close()),
+  );
+  dialog.showModal();
+}
+function render() {
+  const nav = $("nav");
+  nav.replaceChildren();
+  for (const [group, pages] of Object.entries(
+    user.role === "employee"
+      ? {
+          PERSONAL: [
+            "Self-service",
+            "Leave",
+            "Attendance",
+            "Payslips",
+            "Training",
+            "Performance",
+          ],
+        }
+      : groups,
+  ))
+    nav.append(
+      el("small", group),
+      ...pages.map((p) => btn(p, () => go(p), page === p ? "active" : "")),
+    );
+  nav
+    .querySelector(".active")
+    .scrollIntoView({ block: "nearest", inline: "nearest" });
+  const filter = select([["", "All companies"], ...companies()], company);
+  filter.setAttribute("aria-label", "Company filter");
+  filter.onchange = () => {
+    company = filter.value;
     render();
   };
-  return node;
-}
-
-function row(...items) {
-  const node = element('div', ...items);
-  node.className = 'row';
-  panel.append(node);
-}
-
-function render() {
-  const {people, payments} = data;
-  const metrics = [
-    ['Candidates', people.length],
-    ['Awaiting review', people.filter(p => p.answer && p.score == null).length],
-    ['Reviewed', people.filter(p => p.score != null).length],
-    ['Flagged payments', payments.filter(p => flags(p, payments).length).length]
-  ];
-  document.querySelector('#stats').replaceChildren(...metrics.map(([label, count]) =>
-    element('div', label, element('b', count))));
-  for (const button of document.querySelectorAll('nav button')) {
-    button.setAttribute('aria-pressed', button.dataset.page === page);
-  }
-  panel.replaceChildren();
-  if (page === 'audit') {
-    panel.append(element('h2','Payroll checks'),
-      element('p','Check monthly overtime above 40 hours and repeated amounts for the same employee and month. Review flags manually.'),
-      form([['id','Employee ID'],['month','Pay month','month'],['amount','Whole BDT','number',999999999],
-        ['hours','Overtime hours','number',744]], 'Check payment', p => {
-          p.id = p.id.toUpperCase();
-          payments.unshift(p);
-        }));
-    for (const p of payments) {
-      row(element('div', p.id + ' · ' + p.month, element('p','৳' + p.amount.toLocaleString('en-IN') + ' · ' + p.hours + ' h OT')),
-        element('em', flags(p,payments).join(' · ') || 'No flags'));
+  $("header").replaceChildren(
+    filter,
+    el(
+      "p",
+      token
+        ? user.name + " · " + user.role
+        : "Sandbox · Fictional data only · This tab",
+    ),
+    token
+      ? box(
+          "actions",
+          btn("Refresh", async () => {
+            try {
+              await request(token, {});
+              render();
+            } catch (e) {
+              alert(e.message);
+            }
+          }),
+          btn("Sign out", () => location.reload()),
+        )
+      : btn("Private workspace", () =>
+          modal(
+            "HR access",
+            [["secret", "Access key", "password"]],
+            async (v) => {
+              await request(v.secret, {});
+              company = "";
+              page = user.role === "employee" ? "Self-service" : "Overview";
+            },
+          ),
+        ),
+  );
+  const tools = box("actions");
+  view.replaceChildren(box("line", el("h1", page), tools));
+  const add = (...args) => {
+    if (canWrite() || (user.role === "employee" && args[1] === "leave"))
+      tools.append(btn("+ " + args[0], () => edit(...args), "primary"));
+  };
+  const action = (label, key, r, fields = []) =>
+    btn(label, () => edit(label, key, fields, r));
+  const staff = rows("staff");
+  const pending = (k) => rows(k).filter((r) => r.status === "Pending");
+  const sum = (all, k) => all.reduce((n, r) => n + r[k], 0);
+  const who = (r) => identity(person(r.employee));
+  const status = (r) => el("em", r.status);
+  const list = (...args) => view.append(table(...args));
+  const directory = page === "Employees";
+  if (page === "Self-service") {
+    const pick = select(
+      staff.map((s) => [s.id, identity(s) + " · " + s.company]),
+    );
+    pick.setAttribute("aria-label", "Employee profile");
+    tools.append(pick);
+    const body = el("div");
+    view.append(body);
+    function profile() {
+      const s = person(pick.value);
+      if (!s) {
+        body.replaceChildren(el("p", "No assigned employee."));
+        return;
+      }
+      const own = (k) => db[k].filter((r) => r.employee === s.id);
+      const card = el(
+        "article",
+        el("h2", s.name),
+        el(
+          "p",
+          [s.role, s.company, s.department, s.site, s.status].join(" · "),
+        ),
+      );
+      const used = sum(
+        own("leave").filter(
+          (r) =>
+            r.status !== "Rejected" &&
+            r.start.slice(0, 4) === today.slice(0, 4),
+        ),
+        "days",
+      );
+      card.append(
+        el("p", "Available leave · " + (s.allowance - used) + " calendar days"),
+      );
+      if (s.status === "Active" && user.role !== "reviewer")
+        card.append(
+          btn("Request leave", () =>
+            modal(
+              "Annual leave",
+              [
+                day("start", "From"),
+                day("end", "Through"),
+                ["reason", "Reason"],
+              ],
+              (v) =>
+                save("leave", { ...v, employee: s.id, company: s.company }),
+            ),
+          ),
+        );
+      body.replaceChildren(
+        card,
+        table(
+          "My leave",
+          ["From", "Through", "Status"],
+          own("leave").map((l) => [l.start, l.end, status(l)]),
+        ),
+        table(
+          "My payslips",
+          ["Period", "Net", "Document"],
+          own("pay")
+            .filter((p) => p.status === "Released")
+            .map((p) => [p.month, money(p.net), btn("Payslip", () => slip(p))]),
+        ),
+      );
     }
-    return;
-  }
-  if (page === 'hire') {
-    panel.append(element('h2','Candidate pipeline'),
-      form([['name','Candidate'],['role','Position'],['question','Written question']], 'Add candidate', p => people.unshift(p)));
+    pick.onchange = profile;
+    profile();
+  } else if (page === "Overview") {
+    const metrics = [
+      ["Active employees", active().length],
+      ["Present today", rows("time").filter((x) => x.start === today).length],
+      [
+        "Pending reviews",
+        ["pay", "leave", "exit"].reduce((a, k) => a + pending(k).length, 0),
+      ],
+      ["Monthly base", money(sum(active(), "salary"))],
+    ];
+    view.append(
+      box(
+        "metrics",
+        metrics.map(([k, v]) => box("metric", k, el("b", v))),
+      ),
+    );
+    const chart = el("article", el("h2", "Workforce mix"));
+    for (const unit of ["Factory", "Retail", "Field", "Corporate"]) {
+      const n = active().filter((s) => s.unit === unit).length;
+      const bar = el("progress");
+      bar.max = active().length || 1;
+      bar.value = n;
+      chart.append(box("line", unit, n), bar);
+    }
+    const queue = el("article", el("h2", "Needs attention"));
+    for (const [label, n] of [
+      ["Onboarding", staff.filter((s) => s.status === "Onboarding").length],
+      ["Leave", pending("leave").length],
+      ["Payroll", pending("pay").length],
+      ["Exits", pending("exit").length],
+      ["Training", rows("learn").filter((x) => x.status === "Open").length],
+    ]) {
+      queue.append(
+        box(
+          "line",
+          label,
+          btn(n + " →", () => go(label)),
+        ),
+      );
+    }
+    view.append(box("grid", chart, queue));
+    const keys = [
+      ...new Set(
+        active().map((s) => JSON.stringify([s.company, s.department])),
+      ),
+    ];
+    list(
+      "Department costs",
+      [
+        "Company",
+        "Department",
+        "Active",
+        "Monthly base",
+        "Released this month",
+      ],
+      keys.map((k) => {
+        const [c, d] = JSON.parse(k);
+        const team = active().filter(
+          (s) => s.company === c && s.department === d,
+        );
+        return [
+          c,
+          d,
+          team.length,
+          money(sum(team, "salary")),
+          money(
+            sum(
+              rows("pay").filter(
+                (p) =>
+                  p.company === c &&
+                  person(p.employee).department === d &&
+                  p.month === month &&
+                  p.status === "Released",
+              ),
+              "net",
+            ),
+          ),
+        ];
+      }),
+    );
+  } else if (page === "Companies") {
+    if (canWrite() && !user.company)
+      tools.append(
+        btn(
+          "+ Company",
+          () =>
+            modal("New company", [["company", "Company name"]], async (v) => {
+              await save("company", v);
+              company = "";
+            }),
+          "primary",
+        ),
+      );
+    list(
+      "Legal entities",
+      ["Company", "Sites", "Active", "Monthly base"],
+      companies().map((c) => {
+        const team = active().filter((x) => x.company === c);
+        return [
+          btn(c, () => {
+            company = c;
+            go("Employees");
+          }),
+          new Set(team.map((x) => x.site)).size,
+          team.length,
+          money(sum(team, "salary")),
+        ];
+      }),
+    );
+  } else if (directory || page === "Onboarding") {
+    add("Employee", "staff", [...names, ...staffFields]);
+    const input = el("input");
+    input.placeholder = "Search name, ID, site";
+    input.value = search;
+    const results = el("div");
+    const update = () => {
+      search = input.value;
+      results.replaceChildren(
+        table(
+          "Directory",
+          [
+            "Employee",
+            "Company",
+            "Role",
+            "Site",
+            "Department",
+            "Joined",
+            "Base",
+            "Status",
+            "Action",
+          ],
+          staff
+            .filter(
+              (s) =>
+                (directory || s.status === "Onboarding") &&
+                [s.name, s.code, s.site, s.department]
+                  .join(" ")
+                  .toLowerCase()
+                  .includes(search.toLowerCase()),
+            )
+            .map((s) => [
+              identity(s),
+              s.company,
+              s.role,
+              s.site,
+              s.department,
+              s.start,
+              money(s.salary),
+              status(s),
+              s.status === "Onboarding" && canWrite()
+                ? action("Activate", "activate", s, [
+                    ["documents", "Verified document references"],
+                  ])
+                : s.documents,
+            ]),
+        ),
+      );
+    };
+    input.oninput = update;
+    tools.prepend(input);
+    update();
+    view.append(results);
+  } else if (["Recruitment", "Examinations"].includes(page)) {
+    if (page === "Recruitment")
+      add("Candidate", "hire", [...names, ["question", "Written question"]]);
+    if (page === "Examinations") {
+      list(
+        "Written assessment queue",
+        ["Candidate", "Question", "Response", "Score", "Action"],
+        rows("hire").map((r) => [
+          r.name,
+          r.question,
+          r.answer,
+          r.score,
+          !canWrite()
+            ? status(r)
+            : r.status === "Invited"
+              ? action("Record answer", "answer", r, [
+                  ["answer", "Written answer"],
+                ])
+              : r.status === "Submitted"
+                ? action("Review", "score", r, [
+                    ["score", "Human score / 100", "number"],
+                  ])
+                : status(r),
+        ]),
+      );
+      return;
+    }
+    list(
+      "Applications",
+      [
+        "Company",
+        "Candidate",
+        "Position",
+        "Question",
+        "Response",
+        "Score",
+        "Stage",
+        "Next step",
+      ],
+      rows("hire").map((r) => [
+        r.company,
+        r.name,
+        r.role,
+        r.question,
+        r.answer,
+        r.score,
+        status(r),
+        !canWrite()
+          ? null
+          : r.status === "Invited"
+            ? action("Record answer", "answer", r, [
+                ["answer", "Written answer"],
+              ])
+            : r.status === "Submitted"
+              ? action("Review", "score", r, [
+                  ["score", "Human score / 100", "number"],
+                ])
+              : r.status === "Reviewed"
+                ? action("Onboard", "staff", r, staffFields)
+                : null,
+      ]),
+    );
+  } else if (page === "Attendance") {
+    add(
+      "Attendance",
+      "time",
+      [
+        day("start", "Work date"),
+        ["shift", "Shift", ["Day", "Evening", "Night", "Field"]],
+        ["hours", "Total hours", "number", 8],
+        amount("ot", "Overtime hours included"),
+      ],
+      null,
+      true,
+    );
+    list(
+      "Daily register",
+      ["Employee", "Company", "Site", "Date", "Shift", "Hours", "OT"],
+      rows("time").map((r) => [
+        who(r),
+        r.company,
+        person(r.employee).site,
+        r.start,
+        r.shift,
+        r.hours,
+        r.ot,
+      ]),
+    );
+  } else if (page === "Leave") {
+    add(
+      "Leave request",
+      "leave",
+      [day("start", "From"), day("end", "Through"), ["reason", "Reason"]],
+      null,
+      true,
+    );
+    list(
+      "Annual leave",
+      [
+        "Employee",
+        "Company",
+        "From",
+        "Through",
+        "Days",
+        "Reason",
+        "Status",
+        "Review",
+      ],
+      rows("leave").map((r) => [
+        who(r),
+        r.company,
+        r.start,
+        r.end,
+        r.days,
+        r.reason,
+        status(r),
+        r.status === "Pending" && canReview()
+          ? box(
+              "actions",
+              action("Approve", "approve", r),
+              action("Reject", "reject", r),
+            )
+          : r.reviewer,
+      ]),
+    );
+    list(
+      "Calendar year · " + today.slice(0, 4),
+      ["Employee", "Entitlement", "Available after reservations"],
+      active().map((s) => [
+        identity(s),
+        s.allowance,
+        s.allowance -
+          sum(
+            rows("leave").filter(
+              (r) =>
+                r.employee === s.id &&
+                r.status !== "Rejected" &&
+                r.start.slice(0, 4) === today.slice(0, 4),
+            ),
+            "days",
+          ),
+      ]),
+    );
+  } else if (page === "Payroll" || page === "Payslips") {
+    const payroll = page === "Payroll";
+    if (payroll) {
+      add(
+        "Prepare pay",
+        "pay",
+        [
+          ["month", "Pay period", "month", month],
+          amount("benefits", "Benefits"),
+          amount("tax", "Tax withheld"),
+          amount("deductions", "Other deductions"),
+        ],
+        null,
+        true,
+      );
+      view.append(
+        el(
+          "article",
+          "Whole BDT · Full monthly base + recorded OT × employee rate + benefits − manual tax − deductions. No automatic proration. Preparing pay locks attendance and leave for the month.",
+        ),
+      );
+    }
+    list(
+      "Pay register",
+      [
+        "Employee",
+        "Company",
+        "Month",
+        "Base",
+        "OT pay",
+        "Benefits",
+        "Tax",
+        "Deductions",
+        "Net",
+        "Status",
+        "Action",
+      ],
+      rows("pay")
+        .filter((p) => payroll || p.status === "Released")
+        .map((p) => [
+          who(p),
+          p.company,
+          p.month,
+          ...["base", "overtime", "benefits", "tax", "deductions", "net"].map(
+            (k) => money(p[k]),
+          ),
+          status(p),
+          p.status === "Released"
+            ? btn("Payslip", () => slip(p))
+            : canReview()
+              ? action("Release", "release", p)
+              : "Awaiting reviewer",
+        ]),
+    );
+  } else if (page === "Exits") {
+    add(
+      "Clearance",
+      "exit",
+      [
+        day("end", "Last working day"),
+        ["clearance", "Asset and handover confirmation"],
+        amount("settlement", "Final settlement · BDT"),
+      ],
+      null,
+      true,
+    );
+    list(
+      "Separations",
+      [
+        "Employee",
+        "Company",
+        "Last day",
+        "Clearance",
+        "Settlement",
+        "Status",
+        "Review",
+      ],
+      rows("exit").map((r) => [
+        who(r),
+        r.company,
+        r.end,
+        r.clearance,
+        money(r.settlement),
+        status(r),
+        r.status === "Pending" && canReview()
+          ? action("Settle", "settle", r)
+          : r.reviewer,
+      ]),
+    );
+  } else if (page === "Audit") {
+    list(
+      "Monthly overtime above 40 hours",
+      ["Employee", "Company", "Month", "OT hours"],
+      rows("pay")
+        .filter((r) => r.ot > 40)
+        .map((r) => [who(r), r.company, r.month, r.ot]),
+    );
+    list(
+      "Activity history",
+      ["Time · Dhaka", "Company", "Actor", "Action", "Record"],
+      rows("events").map((r) => [
+        new Date(r.at).toLocaleString("en-GB", { timeZone: "Asia/Dhaka" }),
+        r.company,
+        r.actor,
+        r.action,
+        r.record,
+      ]),
+    );
   } else {
-    panel.append(element('h2','Written assessments'),element('p','Record responses and enter a human reviewer’s score.'));
-  }
-  for (const p of people) {
-    const info = element('div', element('strong',p.name), element('p',p.role));
-    const status = p.score != null ? p.score + '/100' : p.answer ? 'Awaiting review' : 'Awaiting answer';
-    row(info, element('em',status));
-    if (page === 'exam') {
-      info.append(element('div',p.question));
-      if (p.answer) info.append(element('p',p.answer));
-      if (p.score == null) panel.append(p.answer
-        ? form([['score','Score (0–100)','number',100]],'Save review', v => Object.assign(p,v))
-        : form([['answer','Written answer','textarea']],'Submit answer', v => Object.assign(p,v)));
-    }
+    const goal = page === "Performance",
+      key = goal ? "goals" : "learn";
+    add(
+      goal ? "KPI" : "Training",
+      key,
+      [
+        ["title", goal ? "Objective" : "Course"],
+        ["target", goal ? "Target" : "Skill gap"],
+        day("due", "Due"),
+      ],
+      null,
+      true,
+    );
+    list(
+      page,
+      [
+        "Employee",
+        "Company",
+        "Title",
+        goal ? "Target" : "Skill gap",
+        "Due",
+        "Status",
+        "Outcome",
+      ],
+      rows(key).map((r) => [
+        who(r),
+        r.company,
+        r.title,
+        r.target,
+        r.due,
+        status(r),
+        r.result ||
+          (canWrite()
+            ? action(
+                goal ? "Appraise" : "Complete",
+                goal ? "appraise" : "complete",
+                r,
+                [["result", "Result and feedback"]],
+              )
+            : null),
+      ]),
+    );
   }
 }
-
-document.querySelector('nav').onclick = event => {
-  if (!event.target.dataset.page) return;
-  page = event.target.dataset.page;
-  render();
-};
 render();

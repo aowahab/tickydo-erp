@@ -45,7 +45,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.url.startsWith('/api/')) {
       const body = req.method === 'GET' ? {} : await readBody(req);
-      const r = await handle({
+      const r = await (req.url.split('?')[0] === '/api/tickyone' ? require('./hr/service') : handle)({
         method: req.method,
         url: req.url,
         headers: req.headers,

@@ -18,7 +18,7 @@ async function readJson(req) {
 module.exports = async (req, res) => {
   const body = req.method === 'GET' ? {} : await readJson(req);
   const proto = String(req.headers['x-forwarded-proto'] || 'https');
-  const r = await handle({
+  const r = await (req.url.split('?')[0] === '/api/tickyone' ? require('../hr/service') : handle)({
     method: req.method,
     url: req.url,
     headers: req.headers,
