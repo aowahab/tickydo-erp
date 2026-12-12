@@ -5,26 +5,28 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <meta name="theme-color" content="#102e27">
-  <title>LossGuard AI · Tickydo ERP</title>
+  <title>LossGuard AI</title>
   <link rel="stylesheet" href="/lossguard/style.css">
   <script defer src="/lossguard/app.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to dashboard</a>
   <aside class="sidebar" aria-label="LossGuard navigation">
-    <a href="/lossguard" class="brand"><span class="brand-symbol" aria-hidden="true">◈</span><span>LossGuard <b>AI</b><small>Tickydo ERP</small></span></a>
+    <a href="/lossguard" class="brand"><span class="brand-symbol" aria-hidden="true">◈</span><span>LossGuard <b>AI</b></span></a>
     <nav>
       <a href="#overview" data-section="overview" aria-current="location"><span aria-hidden="true">▦</span>Overview</a>
       <a href="#cases" data-section="cases"><span aria-hidden="true">▤</span>Case queue</a>
       <a href="#imports" data-section="imports"><span aria-hidden="true">↑</span>Imports</a>
     </nav>
-    <div class="sidebar-footer"><a href="/" class="back"><span aria-hidden="true">←</span> Back to ERP</a></div>
   </aside>
 
   <div class="workspace">
     <header class="topbar">
-      <span class="breadcrumb">Finance <span aria-hidden="true">/</span> <strong>LossGuard AI</strong></span>
-      <div class="top-actions"><span id="mode" class="mode">Loading</span><button class="button secondary" id="switch" type="button" disabled>Open workspace</button></div>
+      <div class="top-actions">
+        <span id="mode" class="mode">Loading</span>
+        <button class="button secondary" id="switch" type="button" disabled>Open workspace</button>
+        <button class="button primary" id="demo-sign-in" type="button" hidden>Sign in to demo</button>
+      </div>
     </header>
     <main id="main" tabindex="-1">
       <section id="overview" aria-labelledby="overview-title">
@@ -101,10 +103,19 @@
 
   <dialog id="login-dialog" class="modal" aria-labelledby="login-title">
     <form id="login-form" class="modal-content">
-      <header class="modal-header"><div><h2 id="login-title">Open your workspace</h2><p>Use your Tickydo ERP credentials.</p></div><button class="button icon close" type="button" data-close aria-label="Close">×</button></header>
+      <header class="modal-header"><div><h2 id="login-title">Open your workspace</h2><p>Sign in to manage cases and import spreadsheets.</p></div><button class="button icon close" type="button" data-close aria-label="Close">×</button></header>
       <label id="username-label">Username<input id="username" name="username" autocomplete="username"></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
       <p class="form-error" id="login-error" role="alert"></p>
+      <button class="button primary" type="submit">Sign in</button>
+    </form>
+  </dialog>
+  <dialog id="demo-login-dialog" class="modal" aria-labelledby="demo-login-title">
+    <form id="demo-login-form" class="modal-content">
+      <header class="modal-header"><div><h2 id="demo-login-title">Sign in to demo</h2><p>Practice with fictional cases. Changes stay in this tab.</p></div><button class="button icon close" type="button" data-close aria-label="Close">×</button></header>
+      <label>Demo username<input name="username" autocomplete="username" inputmode="numeric" required></label>
+      <label>Demo password<input name="password" type="password" autocomplete="current-password" inputmode="numeric" required></label>
+      <p class="form-error" id="demo-login-error" role="alert"></p>
       <button class="button primary" type="submit">Sign in</button>
     </form>
   </dialog>

@@ -15,7 +15,8 @@ const number = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
 const when = new Intl.DateTimeFormat('en-BD', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Dhaka' });
 const money = (value) => `৳${number.format(value / 100)}`;
 const formatDate = (value) => when.format(new Date(value));
-const state = { demo: true, data: null, example: null, page: 0 };
+const state = { demo: true, sandbox: false, data: null, example: null, page: 0 };
+const SANDBOX_KEY = 'lossguard-demo-cases';
 let noticeTimer;
 
 function node(tag, attributes = {}, ...children) {
@@ -143,11 +144,14 @@ function showImports() {
 function render(data, demo) {
   state.data = data;
   state.demo = demo;
-  $('#mode').textContent = demo ? 'Demo · fictional data' : 'Private workspace';
+  $('#mode').textContent = demo ? (state.sandbox ? 'Demo workspace' : 'Demo · fictional data') : 'Private workspace';
   $('#sample-workspace').hidden = demo || !data.cases.some((item) => item.sample);
   $('#mode').classList.toggle('private', !demo);
   $('#switch').textContent = demo ? 'Open workspace' : 'View demo';
   $('#switch').disabled = false;
+  const demoButton = $('#demo-sign-in');
+  demoButton.hidden = !demo || !state.example.demoEnabled;
+  demoButton.textContent = state.sandbox ? 'End demo' : 'Sign in to demo';
   showOverview();
   showCases();
   showImports();
@@ -163,7 +167,7 @@ async function openWorkspace() {
   button.disabled = true;
   try {
     const session = await api('/api/session');
-    if (session.mode === 'locked') throw new Error('Your ERP sign-in is unavailable. Ask your administrator to configure ERP access.');
+    if (session.mode === 'locked') throw new Error('Workspace sign-in is unavailable. Ask your administrator to configure access.');
     if (session.authenticated) {
       const data = await api('/api/lossguard');
       resetFilters();
@@ -219,6 +223,56 @@ function evidenceDetails(entry) {
     node('small', {}, `${source.filename} · row ${source.line}`)), values);
 }
 
+function sandboxData(cases) {
+  const included = cases.filter(({ status }) => status !== 'Dismissed');
+  const active = included.filter(({ status }) => status !== 'Recovered');
+  const exposure = included.reduce((sum, item) => sum + item.exposure, 0);
+  const recovered = included.reduce((sum, item) => sum + item.recovered, 0);
+  const outstanding = active.reduce((sum, item) => sum + item.exposure - item.recovered, 0);
+  const level = outstanding >= 100_000_000 ? 'High' : outstanding >= 10_000_000 ? 'Elevated' : outstanding > 0 ? 'Low' : 'Clear';
+  return {
+    ...state.example, cases,
+    totals: { exposure, recovered, outstanding, open: active.length, level, types: new Set(included.map(({ type }) => type)).size },
+  };
+}
+
+function showDemo() {
+  let cases = state.example.cases;
+  if (state.sandbox) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(SANDBOX_KEY));
+      if (Array.isArray(saved)) cases = saved;
+    } catch {
+      // The demo also works in browsers that disable session storage.
+    }
+  }
+  render(sandboxData(cases), true);
+}
+
+function saveDemoCase(item, fields) {
+  const owner = fields.owner.trim();
+  const note = fields.note.trim();
+  const status = fields.status;
+  const recovered = Math.round(Number(fields.recovered) * 100);
+  if (!owner || !STATUSES.includes(status) || !Number.isSafeInteger(recovered) || recovered < 0 ||
+      recovered > item.exposure || (status === 'Dismissed' && recovered) || (status === 'Recovered' && !recovered)) {
+    throw new Error('Enter an owner and a valid recovery amount for the selected status.');
+  }
+  const updated = { owner, status, recovered };
+  const changes = Object.entries(updated).filter(([field, value]) => item[field] !== value)
+    .map(([field, value]) => ({ field, from: item[field], to: value }));
+  if (!changes.length && !note) return item;
+  if (!note && (recovered !== item.recovered || (status !== item.status && ['Recovered', 'Dismissed'].includes(status)))) {
+    throw new Error('Add a note when recording recovery or closing the case.');
+  }
+  const event = { kind: changes.length ? 'Case updated' : 'Note added', note, actor: 'Demo user', at: new Date().toISOString(), changes };
+  const saved = { ...item, ...updated, history: [...item.history, event] };
+  const cases = state.data.cases.map((entry) => entry.id === item.id ? saved : entry);
+  try { sessionStorage.setItem(SANDBOX_KEY, JSON.stringify(cases)); } catch { /* Keep changes in memory. */ }
+  render(sandboxData(cases), true);
+  return saved;
+}
+
 function caseForm(item) {
   const form = node('form', { class: 'case-form' });
   const owner = node('input', { name: 'owner', required: '', maxlength: '120', value: item.owner });
@@ -237,6 +291,11 @@ function caseForm(item) {
     message.textContent = '';
     try {
       const updates = Object.fromEntries(new FormData(form));
+      if (state.demo && state.sandbox) {
+        renderCase(saveDemoCase(item, updates));
+        notify('Demo case saved in this tab.');
+        return;
+      }
       const saved = await api(`/api/lossguard/cases/${item.id}`, 'PATCH', { ...updates, revision: item.revision });
       renderCase(saved);
       notify('Case saved.');
@@ -273,7 +332,7 @@ function renderCase(item) {
         node('div', {}, node('small', {}, 'Recovered'), node('strong', {}, money(item.recovered)))),
       node('section', { class: 'drawer-section' }, node('h3', {}, 'Why this was flagged'), node('p', {}, item.explanation)),
       node('section', { class: 'drawer-section' }, node('h3', {}, 'Source evidence'), ...item.evidence.map(evidenceDetails)),
-      state.demo ? node('p', { class: 'demo-note' }, 'Open your workspace to assign cases, record recovery and add notes.') :
+      state.demo && !state.sandbox ? node('p', { class: 'demo-note' }, 'Sign in to the demo to assign cases, record recovery and add notes.') :
         node('section', { class: 'drawer-section' }, node('h3', {}, 'Update case'), caseForm(item)),
       node('section', { class: 'drawer-section' }, node('h3', {}, 'Activity trail'), node('ol', { class: 'timeline' }, ...timeline))
     )
@@ -320,7 +379,44 @@ $('#switch').addEventListener('click', () => {
     void openWorkspace();
   } else {
     resetFilters();
-    render(state.example, true);
+    showDemo();
+  }
+});
+$('#demo-sign-in').addEventListener('click', async (evt) => {
+  if (!state.sandbox) {
+    $('#demo-login-form').reset();
+    $('#demo-login-error').textContent = '';
+    $('#demo-login-dialog').showModal();
+    return;
+  }
+  const button = evt.currentTarget;
+  button.disabled = true;
+  try {
+    await api('/api/lossguard/demo/logout', 'POST', {});
+    state.sandbox = false;
+    try { sessionStorage.removeItem(SANDBOX_KEY); } catch { /* No saved changes to clear. */ }
+    resetFilters();
+    showDemo();
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+$('#demo-login-form').addEventListener('submit', async (evt) => {
+  evt.preventDefault();
+  const button = evt.submitter;
+  button.disabled = true;
+  $('#demo-login-error').textContent = '';
+  try {
+    await api('/api/lossguard/demo/login', 'POST', Object.fromEntries(new FormData(evt.currentTarget)));
+    state.sandbox = true;
+    $('#demo-login-dialog').close();
+    showDemo();
+  } catch (error) {
+    $('#demo-login-error').textContent = error.message;
+  } finally {
+    button.disabled = false;
   }
 });
 $('#import-sign-in').addEventListener('click', () => {
@@ -398,7 +494,8 @@ $('#scan').addEventListener('click', async (event) => {
 async function start() {
   try {
     state.example = await api('/api/lossguard/demo');
-    render(state.example, true);
+    state.sandbox = state.example.demoAuthenticated;
+    showDemo();
     window.dispatchEvent(new Event('hashchange'));
   } catch (error) {
     notify(error.message, true);

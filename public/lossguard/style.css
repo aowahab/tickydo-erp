@@ -28,20 +28,16 @@ h3 { font-size: 15px; letter-spacing: -.01em; }
 .sidebar { width: 212px; position: fixed; inset: 0 auto 0 0; background: var(--sidebar); color: #edf6ec; display: flex; flex-direction: column; padding: 30px 15px 22px; z-index: 2; }
 .brand { display: flex; align-items: center; gap: 11px; text-decoration: none; padding: 0 5px; font-size: 19px; font-weight: 700; white-space: nowrap; letter-spacing: -.04em; line-height: 1.12; }
 .brand b { color: #a4dfbf; }
-.brand small { display: block; font-size: 11px; font-weight: 500; color: #c2d5c9; margin-top: 5px; letter-spacing: .015em; }
 .brand-symbol { display: grid; place-items: center; width: 36px; height: 36px; flex: 0 0 auto; color: #153a2e; background: #b9ead0; border-radius: 11px; font-size: 23px; }
 .sidebar nav { display: grid; gap: 6px; margin-top: 44px; }
-.sidebar nav a, .back { display: flex; align-items: center; gap: 12px; text-decoration: none; border-radius: 8px; padding: 10px 12px; color: #c7d9d0; font-weight: 600; }
-.sidebar nav a span, .back span { width: 17px; font-size: 18px; line-height: 18px; text-align: center; }
+.sidebar nav a { display: flex; align-items: center; gap: 12px; text-decoration: none; border-radius: 8px; padding: 10px 12px; color: #c7d9d0; font-weight: 600; }
+.sidebar nav a span { width: 17px; font-size: 18px; line-height: 18px; text-align: center; }
 .sidebar nav a[aria-current], .sidebar a:hover { color: #f7fff9; background: #244b40; }
 .sidebar nav a[aria-current] { box-shadow: inset 3px 0 #a4dfbf; }
-.sidebar-footer { padding-top: 12px; border-top: 1px solid #39594f; margin-top: auto; }
 .workspace { margin-left: 212px; min-width: 0; }
-.topbar { min-height: 66px; display: flex; gap: 16px; align-items: center; justify-content: space-between; padding: 10px clamp(22px, 3vw, 48px); background: #fafbf8; border-bottom: 1px solid var(--line); }
-.breadcrumb { color: var(--muted); }
-.breadcrumb span { color: #75847b; padding: 0 6px; }
-.breadcrumb strong { color: var(--text); }
+.topbar { min-height: 66px; display: flex; gap: 16px; align-items: center; justify-content: flex-end; padding: 10px clamp(22px, 3vw, 48px); background: #fafbf8; border-bottom: 1px solid var(--line); }
 .top-actions, .section-actions { display: flex; gap: 10px; align-items: center; }
+.top-actions { flex-wrap: wrap; justify-content: flex-end; }
 .mode { white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; color: #6c4f21; background: #f4ecdb; border: 1px solid #eadebe; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 700; }
 .mode::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .mode.private { color: #176057; background: #e4f2eb; border-color: #d2e9dd; }
@@ -125,7 +121,7 @@ dialog::backdrop { background: #102d2568; }
 .upload input { width: 100%; }
 .form-error { color: #913624; font-weight: 600; font-size: 12px; margin: 6px 0; }
 .form-error:empty { display: none; }
-#login-form label, .case-form label { display: grid; gap: 5px; font-weight: 650; font-size: 12px; }
+#login-form label, #demo-login-form label, .case-form label { display: grid; gap: 5px; font-weight: 650; font-size: 12px; }
 #import-auth .button, .case-form .button { margin-top: 10px; }
 
 .drawer { width: min(520px, 100vw); height: 100dvh; max-height: none; max-width: 100vw; margin: 0 0 0 auto; inset: 0 0 0 auto; overflow: auto; }
@@ -166,9 +162,8 @@ dialog::backdrop { background: #102d2568; }
 @media (max-width: 900px) {
   .sidebar { position: relative; inset: auto; width: auto; flex-direction: row; align-items: center; gap: 12px; padding: 11px 18px; }
   .sidebar nav { display: flex; flex-wrap: wrap; justify-content: flex-end; margin: 0 0 0 auto; gap: 4px; }
-  .sidebar nav a, .back { padding: 7px 9px; }
+  .sidebar nav a { padding: 7px 9px; }
   .sidebar nav a[aria-current] { box-shadow: none; }
-  .sidebar-footer { padding: 0; border: 0; margin: 0; }
   .workspace { margin-left: 0; }
   .topbar { min-height: 54px; }
   .metric strong { font-size: clamp(21px, 4vw, 31px); }
@@ -178,10 +173,9 @@ dialog::backdrop { background: #102d2568; }
   .sidebar nav { grid-row: 2; grid-column: 1 / -1; margin: 0; justify-content: flex-start; }
   .sidebar nav a { font-size: 12px; }
   .sidebar nav a span { font-size: 15px; }
-  .back { font-size: 11px; }
   .topbar, main { padding-inline: 12px; }
-  .topbar { justify-content: flex-end; }
-  .breadcrumb { display: none; }
+  .top-actions { gap: 6px; }
+  .top-actions .button { padding-inline: 8px; font-size: 12px; }
   main { padding-top: 21px; }
   .intro { align-items: flex-start; gap: 8px; margin-bottom: 15px; }
   .intro h1 { font-size: 30px; }

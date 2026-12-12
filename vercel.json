@@ -1,7 +1,12 @@
 {
   "outputDirectory": "public",
+  "redirects": [
+    { "source": "/:legacy(index.html|app.js|style.css)", "has": [{ "type": "host", "value": "lossguard-ai.vercel.app" }], "destination": "/", "permanent": false },
+    { "source": "/tickyone/:path*", "has": [{ "type": "host", "value": "lossguard-ai.vercel.app" }], "destination": "/", "permanent": false }
+  ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index.js" },
+    { "source": "/", "has": [{ "type": "host", "value": "lossguard-ai.vercel.app" }], "destination": "/lossguard/index.html" },
     { "source": "/lossguard", "destination": "/lossguard/index.html" }
   ],
   "headers": [
