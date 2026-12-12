@@ -1,11 +1,15 @@
-# TickyOne
-Run npm start and follow the Finance footer link. The standalone client in public/tickyone can also be served by any static host. It shares the host origin but uses no Finance API, session checks, database or UI code. The demo is publicly accessible. Use fictional data only. Changes live in sessionStorage.
+# TickyOne | Group HR implementation plan
 
-## Delivery plan
-1. Current demo — add candidates and questions, record written responses, review manually and flag payroll anomalies. The 40-hour monthly threshold is illustrative. Matching employee, month and amount warrants investigation.
-2. Pilot foundation — deploy separately with dedicated origin, authentication, tenant-scoped database and reviewer permissions. Test cross-company isolation, retention and audit logs before storing personal information.
-3. Assessment pilot — introduce candidate invitations, rubric versions and optional AI suggestions. Measure agreement with independent human reviewers in Bangla and English. Require human sign-off.
-4. Workforce rollout — add onboarding, attendance and leave before payroll. Reconcile against approved pay runs and validate local rules. Then add learning, performance and exit workflows.
+Target a diversified Bangladesh group. ACI is a design reference. No access to its employee data, policies or endorsement is assumed.
 
-## Smoke test
-Open TickyHire, add a candidate and question. In TickyExam submit an answer and score zero. Reload and verify 0/100. In TickyAudit repeat EMP-01 for January 2026 at 35000 BDT with 40 hours. Both rows should flag possible duplicates and only the original should flag overtime.
+## Delivery sequence and gates
+
+1. Establish the group model. Group HR sees consolidated headcount, payroll and pending work. Company HR operates only on its company. Site and department belong to each assignment. Separate HR records, credentials and history from Finance. Verify isolation with two companies.
+2. Hire to work. Capture applicants, written assessments and human scores. Convert once to an onboarding record. Verify documentation before activation. Track daily shifts across factories, outlets, field teams and offices. Reject duplicate attendance and conflicting approved leave.
+3. Work to pay. Route leave for review. Snapshot monthly pay from base, approved inputs and recorded overtime. Require review before issuing payslips. Prevent duplicate employee-month runs. Track goals, training, exit clearance and settlement. Keep history after separation.
+4. Validate with synthetic data. Test role boundaries, transitions, totals, mobile layout and Finance regression. Keep a public fictional sandbox separate from private workspaces.
+5. Before a real pilot, confirm the legal entity register, reporting hierarchy, leave calendars, shift rules, overtime eligibility, tax year, benefit and separation rules with authorised HR, finance and legal owners. Reconcile two parallel pay cycles. Require SSO/MFA, backups with restore drills, independent security review, monitoring, data retention and incident procedures.
+6. Pilot one office and one plant before field and retail rollout. Add employee identity and self-service, biometric and consent-based field integrations, ERP export reconciliation, Bangla assistant, human-reviewed AI assessments and aggregate retention analysis. Evaluate against reviewer benchmarks before use. Never automate selection or disciplinary decisions.
+
+## Success criteria
+Measure time to onboard, missing punches, approval turnaround, payroll discrepancies, unresolved audit items and training completion by site. Establish baseline and acceptance thresholds with each pilot owner. Stop rollout on cross-company disclosure or unexplained payroll differences.
