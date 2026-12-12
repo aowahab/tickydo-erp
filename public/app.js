@@ -781,7 +781,8 @@ function renderShell() {
       'div',
       { class: 'shell' },
       h('header', { class: 'shellbar' }, menuBtn, h('div', { class: 'brand' }, h('div', { class: 'logo' }, 'T'), state.settings.company), h('div', { class: 'app-title' }, 'Finance (FI)'), h('div', { class: 'spacer' }), state.session && state.session.mode === 'password' ? h('button', { class: 'ghost small', onclick: on(async () => { await api('/api/logout', { method: 'POST' }); location.hash = ''; location.reload(); }) }, 'Sign out') : h('span', { class: 'muted', style: 'font-size:12px;color:#8fa3b5' }, 'Local mode')),
-      h('div', { class: 'layout' }, side, h('main', { id: 'view' }))
+      h('div', { class: 'layout' }, side, h('main', { id: 'view' })),
+      h('footer', { style: 'padding:14px;text-align:center' }, h('a', { href: '/tickyone/index.html' }, 'TickyOne'))
     )
   );
 }
