@@ -36,7 +36,7 @@ const HR = (() => {
       ]),
     );
   }
-  function apply(db, user, action, v) {
+  function apply(db, user, action, v, { firstReview = false } = {}) {
     const text = (key) => {
       check(
         typeof v[key] === "string" && v[key].trim() && v[key].length <= 1000,
@@ -88,6 +88,7 @@ const HR = (() => {
         "Role cannot perform this action",
       );
     let r;
+    let auditAction = action;
     if (action === "company") {
       check(
         !user.company && !rows("companies").length,
@@ -149,17 +150,23 @@ const HR = (() => {
         );
         const s = get("staff", r.employee);
         check(s.status === (k === "exit" ? "Clearing" : "Active"));
-        if (k === "exit") s.status = "Separated";
-        r.status =
-          action === "reject"
-            ? "Rejected"
-            : k === "pay"
-              ? "Released"
-              : k === "exit"
-                ? "Settled"
-                : "Approved";
-        r.reviewer = user.name;
-        if (user.subjectId) r.reviewerId = user.subjectId;
+        if (firstReview && action !== "reject") {
+          check(user.subjectId, "A reviewer identity is required");
+          r.firstApproval = { reviewerId: user.subjectId, at: new Date().toISOString() };
+          auditAction = "approval-first";
+        } else {
+          if (k === "exit") s.status = "Separated";
+          r.status =
+            action === "reject"
+              ? "Rejected"
+              : k === "pay"
+                ? "Released"
+                : k === "exit"
+                  ? "Settled"
+                  : "Approved";
+          r.reviewer = user.name;
+          if (user.subjectId) r.reviewerId = user.subjectId;
+        }
       } else if (action === "complete" || action === "appraise") {
         r = get(action === "complete" ? "learn" : "goals");
         check(
@@ -298,7 +305,7 @@ const HR = (() => {
     }
     insert("events", {
       actor: user.name,
-      action,
+      action: auditAction,
       record: r.id,
       at: new Date().toISOString(),
     });

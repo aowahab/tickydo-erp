@@ -36,7 +36,7 @@ async function access(tx, claims, kind, action) {
   for (const workspace of workspaces) {
     workspace.modules = moduleSelection.selected(workspace.modules);
     workspace.branding = { displayName: workspace.display_name ?? "", theme: workspace.theme ?? "standard" };
-    if (admin || role === "reviewer") workspace.approvalRoutes = await routing.read(tx, tenantId, workspace.id);
+    Object.assign(workspace, await routing.read(tx, tenantId, workspace.id));
   }
   return { tenant, actor, workspaces };
 }
@@ -97,7 +97,7 @@ async function manageSettings(tx, claims, context, body) {
         Object.assign(entity, { branding: desired, revision });
       }
     } else {
-      const revision = await routing.update(tx, tenantId, entity, body.values.routes);
+      const revision = await routing.update(tx, tenantId, entity, body.values.routes, body.values.finalRoutes);
       if (revision !== null) {
         await recordAudit(tx, claims, entity, {
           id: crypto.randomUUID(), actor: actor.name, action: "approval-routing", record: entity.id, at: new Date().toISOString(),
@@ -108,12 +108,12 @@ async function manageSettings(tx, claims, context, body) {
   }
   const entities = [];
   const data = HR.empty();
-  for (const { id, name, modules, branding, approvalRoutes } of workspaces) {
+  for (const { id, name, modules, branding, approvalRoutes, finalApprovalRoutes } of workspaces) {
     const latestChange = await tx.get(`SELECT actor,at FROM tickyone_module_change
       WHERE tenant_id=? AND entity_id=? ORDER BY revision DESC LIMIT 1`, [tenantId, id]);
     entities.push({
       id, name, modules, latestChange, branding, notificationChannels: await notifications.policy(tx, tenantId, id),
-      approvalRoutes, reviewers: await routing.reviewers(tx, tenantId, id),
+      approvalRoutes, finalApprovalRoutes, reviewers: await routing.reviewers(tx, tenantId, id),
     });
     data.companies.push({ id, company: name });
   }
@@ -157,9 +157,13 @@ function scopedData(claims, context, workspace) {
   return workspaceApps.project(HR.visible(contentFor(workspace), actor), workspace.modules, claims.role);
 }
 
+function reviewStep(workspace, module, record) {
+  return workspaceApps.reviewStep(workspace.approvalRoutes[module], workspace.finalApprovalRoutes[module], record);
+}
+
 function inboxItems(claims, context, workspace, data = scopedData(claims, context, workspace)) {
   return workspaceApps.inbox(data, actorFor(claims, context.actor.name, workspace),
-    (module) => workspaceApps.allowsReviewer(workspace.approvalRoutes, module, claims.subjectId));
+    (module, record) => reviewStep(workspace, module, record));
 }
 
 async function read(tx, claims, context) {
@@ -169,7 +173,19 @@ async function read(tx, claims, context) {
   for (const workspace of context.workspaces) {
     const scoped = scopedData(claims, context, workspace);
     for (const [type, records] of Object.entries(scoped)) {
-      data[type].push(...records.map((record) => ({ ...record, company: workspace.name })));
+      const module = workspaceApps.moduleForData(type);
+      for (const record of records) {
+        const projected = { ...record, company: workspace.name };
+        if (Object.hasOwn(workspaceApps.approvalWorkflows, module) && record.status === "Pending") {
+          const { stage, reviewerId } = reviewStep(workspace, module, record);
+          if (stage) projected.approvalStage = stage;
+          if (claims.role === "reviewer") {
+            projected.reviewAllowed = (!reviewerId || reviewerId === claims.subjectId) &&
+              !workspaceApps.isAuthor(actorFor(claims, context.actor.name, workspace), record);
+          }
+        }
+        data[type].push(projected);
+      }
     }
     if (claims.role !== "employee" && workspace.modules.includes("audit")) {
       const audit = await scopedAudit(tx, claims.tenantId, workspace.id);
@@ -194,7 +210,8 @@ async function read(tx, claims, context) {
       sites: await locations(tx, claims.tenantId, workspace.id, claims.role),
       ...(claims.role === "reviewer" ? {
         reviewWorkflows: Object.keys(workspaceApps.approvalWorkflows)
-          .filter((module) => workspaceApps.allowsReviewer(workspace.approvalRoutes, module, claims.subjectId)),
+          .filter((module) => !workspace.approvalRoutes[module] || workspace.approvalRoutes[module] === claims.subjectId ||
+            workspace.finalApprovalRoutes[module] === claims.subjectId),
       } : {}),
       ...(["hr", "employee"].includes(claims.role) ? {
         notification: {
@@ -245,13 +262,19 @@ async function write(tx, claims, context, body) {
       (body.action === "staff" && body.values.id && !entity.modules.includes("recruitment"))) {
     throw new AppError(403, "App unavailable for this company.");
   }
-  if (claims.role === "reviewer" && workspaceApps.reviewList(body.action) &&
-      !workspaceApps.allowsReviewer(entity.approvalRoutes, workspaceApps.moduleFor(body.action), claims.subjectId)) {
-    throw new AppError(403, "This workflow is assigned to another reviewer.");
-  }
   requireRevision(body, entity);
   const snapshot = contentFor(entity);
   const values = { ...body.values, company: entity.id };
+  const reviewList = workspaceApps.reviewList(body.action);
+  let firstReview = false;
+  if (claims.role === "reviewer" && reviewList) {
+    const { reviewerId, stage } = reviewStep(entity, workspaceApps.moduleFor(body.action),
+      snapshot[reviewList].find(({ id }) => id === values.id));
+    if (reviewerId && reviewerId !== claims.subjectId) {
+      throw new AppError(403, "This workflow is assigned to another reviewer.");
+    }
+    firstReview = stage === "first";
+  }
   let assignment;
   if (body.action === "staff") {
     const sites = await locations(tx, claims.tenantId, entity.id, claims.role);
@@ -261,7 +284,7 @@ async function write(tx, claims, context, body) {
     assignment = { siteId: site.id, departmentId: department.id };
   }
   try {
-    HR.apply(snapshot, actorFor(claims, context.actor.name, entity), body.action, values);
+    HR.apply(snapshot, actorFor(claims, context.actor.name, entity), body.action, values, { firstReview });
   } catch (error) {
     throw new AppError(400, error instanceof TypeError ? "Invalid fields." : error.message);
   }

@@ -2,6 +2,8 @@
 
 A company-scoped module administrator can assign one eligible reviewer per company and workflow for leave, payroll, and exit clearance. The default permits any active reviewer with the company's reviewer grant. A rule applies immediately to pending and future records, and reviewers still need the underlying company and app permissions.
 
+The [next increment](two-stage-approvals.md) adds an optional final reviewer.
+
 | Requirements | Status | Implementation and evidence | Open work |
 | --- | --- | --- | --- |
 | A01, C02, E01, E02, E03 · Company approval routing | Verified locally | **Approval routing** lists the company's active reviewers. `006-approval-routing` stores a rule by tenant, company, and workflow. SQLite API tests exercise leave approval, payroll release, exit settlement, and separate company and tenant scopes. | Multi-stage approvals, backups and delegation, department and threshold routing |

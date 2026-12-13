@@ -56,16 +56,25 @@ const TickyWorkspace = (() => {
   const reviewList = (action) => REVIEWS.find(({ actions }) => actions.some(([id]) => action === id))?.list;
   const approvalWorkflows = Object.fromEntries(REVIEWS.map(({ list, title }) => [moduleForData(list), title]));
   const isAuthor = (user, row) => user.subjectId && row.authorId ? user.subjectId === row.authorId : user.name === row.author;
-  const allowsReviewer = (routes, module, reviewer) => !routes[module] || routes[module] === reviewer;
+  function reviewStep(reviewerId, finalReviewerId, record) {
+    if (!finalReviewerId) return { reviewerId };
+    return record?.firstApproval?.reviewerId === reviewerId
+      ? { reviewerId: finalReviewerId, stage: "final" }
+      : { reviewerId, stage: "first" };
+  }
+  const reviewLabel = (label, stage) => stage === "first" && label !== "Reject" ? "Complete first review" : label;
+  const stageLabel = (stage) => stage === "first" ? "First review" : "Final review";
+  const validReviewPair = (first, final) => !final || Boolean(first && first !== final);
 
-  function inbox(data, user, canReviewModule = () => true) {
+  function inbox(data, user, resolveReview = () => ({})) {
     const review = ["reviewer", "demo"].includes(user.role);
     const employees = new Map(data.staff.map((person) => [person.id, person]));
     return REVIEWS.flatMap(({ list, title, detail, actions }) => data[list].flatMap((row) => {
       const own = isAuthor(user, row);
       const person = employees.get(row.employee);
       if (person?.company !== row.company) return [];
-      const actionable = row.status === "Pending" && review && canReviewModule(moduleForData(list), row.company) &&
+      const { reviewerId, stage } = resolveReview(moduleForData(list), row);
+      const actionable = row.status === "Pending" && review && (!reviewerId || reviewerId === user.subjectId) &&
         (!own || user.role === "demo");
       const personal = user.role === "employee" && list === "leave";
       const decision = row.status !== "Pending" && (own || personal || user.role === "demo");
@@ -73,12 +82,13 @@ const TickyWorkspace = (() => {
       return [{
         id: noticeId(list, row), list, title, detail: detail(row),
         employee: person.code + " · " + person.name, company: row.company,
-        record: row.id, status: row.status, actions: actionable ? actions : [],
+        record: row.id, status: row.status, ...(actionable && stage ? { stage } : {}),
+        actions: actionable ? actions.map(([key, label]) => [key, reviewLabel(label, stage)]) : [],
       }];
     }));
   }
 
   return { ids, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
-    isAuthor, allowsReviewer, catalogue, project, inbox };
+    isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

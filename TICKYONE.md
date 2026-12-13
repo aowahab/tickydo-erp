@@ -11,3 +11,4 @@
 - [P1 approval notifications](docs/p1/notifications.md)
 - [P1 company workspace branding](docs/p1/branding.md)
 - [P1 company approval routing](docs/p1/approval-routing.md)
+- [P1 two-stage approvals](docs/p1/two-stage-approvals.md)

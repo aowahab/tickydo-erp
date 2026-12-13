@@ -54,7 +54,8 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   const db = await database();
   await provision(db, { tenants: [alpha, beta] });
   assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id),
-    ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing"]);
+    ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
+      "007-final-approval"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -405,4 +406,84 @@ test("approval assignments restrict inbox and writes and never override maker-ch
   assert.equal(settled.status, 200);
   assert.equal(settled.body.data.exit[0].status, "Settled");
   assert.equal(settled.body.data.events.filter(({ action }) => action === "approval-routing").length, 3);
+});
+
+test("two-stage approvals hand work to the final reviewer without applying effects early", async () => {
+  const tenant = "two-stage";
+  const company = "Shared Company";
+  const db = await database();
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review-a", "reviewer"),
+    [digest(key("d"))]: claims(tenant, "review-b", "reviewer"),
+    [digest(key("e"))]: claims(tenant, "review-c", "reviewer"),
+    [digest(key("f"))]: claims(tenant, "settings", "module-admin"),
+  });
+  await provision(db, { tenants: [{
+    id: tenant, name: "Sample two-stage group", entities: [entity("shared", company)],
+    subjects: [
+      subject("operator", "Sample operator", grants("hr", "shared")),
+      subject("settings", "Sample settings", grants("module-admin", "shared")),
+      subject("review-a", "First reviewer", grants("reviewer", "shared")),
+      subject("review-b", "Final reviewer", grants("reviewer", "shared")),
+      subject("review-c", "Alternate reviewer", grants("reviewer", "shared")),
+    ],
+  }] });
+  const policy = (revision, routes, finalRoutes) =>
+    action("f", revision, "set-approval-routes", { entityId: "shared", routes, finalRoutes });
+  assert.equal((await policy({ shared: 0 }, {}, { leave: "review-b" })).status, 400);
+  assert.equal((await policy({ shared: 0 }, { leave: "review-a" }, { leave: "review-a" })).status, 400);
+  const routes = { leave: "review-a", payroll: "review-a", exits: "review-a" };
+  const finalRoutes = { leave: "review-b", payroll: "review-b", exits: "review-b" };
+  const configured = await policy({ shared: 0 }, routes, finalRoutes);
+  assert.deepEqual(configured.body.user.entities[0].finalApprovalRoutes, finalRoutes);
+  const channels = { entityId: "shared", channels: ["email"] };
+  const notifications = await action("f", configured.body.revision, "set-notification-policy", channels);
+  assert.equal((await action("a", null, "set-notification-preference", channels)).status, 200);
+  const hired = await action("a", notifications.body.revision, "staff", employee(company, "Fictional employee"));
+  const person = hired.body.data.staff[0];
+  const active = await action("a", hired.body.revision, "activate", { company, id: person.id, documents: "Fictional verification" });
+  const submitted = await action("a", active.body.revision, "leave", {
+    company, employee: person.id, start: "2026-12-10", end: "2026-12-10", reason: "Sample leave",
+  });
+  const decision = { company, id: submitted.body.data.leave[0].id, firstReview: false };
+  assert.equal((await request("d")).body.workspace.inbox.length, 0);
+  assert.equal((await action("d", submitted.body.revision, "approve", decision)).status, 403);
+  const preliminary = await action("c", submitted.body.revision, "approve", decision);
+  assert.equal(preliminary.body.data.leave[0].status, "Pending");
+  assert.equal(preliminary.body.data.leave[0].firstApproval.reviewerId, "review-a");
+  assert.equal(preliminary.body.workspace.inbox.length, 0);
+  assert.equal((await request("a")).body.workspace.inbox.length, 0);
+  assert.equal((await request("d")).body.workspace.inbox[0].stage, "final");
+  assert.equal((await request("d")).body.data.leave[0].reviewAllowed, true);
+  assert.equal((await action("c", preliminary.body.revision, "approve", decision)).status, 403);
+  assert.equal((await action("d", submitted.body.revision, "approve", decision)).status, 409);
+  const reassigned = await policy(preliminary.body.revision, routes, { ...finalRoutes, leave: "review-c" });
+  assert.equal((await request("d")).body.workspace.inbox.length, 0);
+  assert.equal((await request("e")).body.workspace.inbox[0].stage, "final");
+  const approved = await action("e", reassigned.body.revision, "approve", decision);
+  assert.equal(approved.body.data.leave[0].status, "Approved");
+  assert.equal(approved.body.data.leave[0].reviewerId, "review-c");
+  assert.deepEqual((await request("a")).body.workspace.inbox[0].deliveries, [{ channel: "email", status: "queued" }]);
+
+  const payroll = await action("a", approved.body.revision, "pay", {
+    company, employee: person.id, month: "2026-10", tax: 0, benefits: 0, deductions: 0,
+  });
+  const release = { company, id: payroll.body.data.pay[0].id };
+  const checkedPay = await action("c", payroll.body.revision, "release", release);
+  assert.equal(checkedPay.body.data.pay[0].status, "Pending");
+  const released = await action("d", checkedPay.body.revision, "release", release);
+  assert.equal(released.body.data.pay[0].status, "Released");
+
+  const exit = await action("a", released.body.revision, "exit", {
+    company, employee: person.id, end: "2026-12-31", clearance: "Sample clearance", settlement: 0,
+  });
+  const settle = { company, id: exit.body.data.exit[0].id };
+  const checkedExit = await action("c", exit.body.revision, "settle", settle);
+  assert.equal(checkedExit.body.data.staff[0].status, "Clearing");
+  const settled = await action("d", checkedExit.body.revision, "settle", settle);
+  assert.equal(settled.body.data.staff[0].status, "Separated");
+  assert.equal(settled.body.data.events.filter(({ action }) => action === "approval-first").length, 3);
+  const reset = await policy(settled.body.revision, {}, {});
+  assert.deepEqual(reset.body.user.entities[0].finalApprovalRoutes, {});
 });
