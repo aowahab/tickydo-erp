@@ -1114,3 +1114,41 @@ test("notice answers use current scoped sources and only approved excerpts reach
     }
   }
 });
+
+test("directory lists only active colleagues and only directory-safe fields", async () => {
+  const tenant = "directory-alpha";
+  const db = await database();
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules: ["people", "directory"] }, alpha.entities[1]] };
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("directory-beta", "operator", "hr"),
+    [digest(key("e"))]: claims(tenant, "self", "employee"),
+  });
+  await provision(db, { tenants: [group, { ...beta, id: "directory-beta",
+    entities: [{ ...beta.entities[0], modules: ["people", "directory"] }] }] });
+  const company = "Shared Company";
+  const initial = (await request("a")).body;
+  const hire = (revision, name, code) => action("a", revision, "staff", { ...employee(company, name), code });
+  const first = await hire(initial.revision, "Sample Active Member", "WORK-01");
+  const active = await action("a", first.body.revision, "activate", {
+    company, id: first.body.data.staff[0].id, documents: "Confidential synthetic document reference",
+  });
+  const other = await hire(active.body.revision, "রিমা আক্তার", "WORK-02");
+  const activated = await action("a", other.body.revision, "activate", {
+    company, id: other.body.data.staff[0].id, documents: "Synthetic verification",
+  });
+  assert.equal((await hire(activated.body.revision, "Sample Pending Member", "WORK-03")).status, 200);
+  await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+    subject("self", "Sample self", [{ role: "employee", entityId: "shared", employeeId: first.body.data.staff[0].id }]),
+  ] }] });
+  const directory = (account, values = {}) => request(account, { action: "list-directory", values });
+  const { entries } = (await directory("e")).body;
+  assert.equal(entries.length, 2);
+  const result = (await directory("e", { query: "আক্তার Operations" })).body.entries;
+  assert.deepEqual(result, [{ name: "রিমা আক্তার", role: "Analyst", site: "Head Office", department: "Operations", company }]);
+  assert.equal((await directory("e", { entityId: "retail" })).status, 403);
+  assert.deepEqual((await directory("b")).body.entries, []);
+  assert.equal((await request("e")).body.data.staff.length, 1);
+  await provision(db, { tenants: [{ ...group, entities: [alpha.entities[0]].map((company) => ({ ...company, modules: ["people"] })), subjects: [] }] });
+  assert.equal((await directory("e")).status, 403);
+});

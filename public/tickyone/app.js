@@ -1263,6 +1263,40 @@ function connectedAppsBoard() {
   load();
 }
 
+function workplaceDirectory() {
+  const query = el("input");
+  query.type = "search";
+  query.maxLength = 120;
+  const form = el("form", el("label", "Find a colleague", query), el("button", "Search"));
+  form.className = "audit-filters";
+  const results = el("div");
+  view.append(form, results);
+  let sequence = 0;
+  async function load(page, text) {
+    const id = ++sequence;
+    results.replaceChildren(el("p", "Loading directory…"));
+    try {
+      const entityId = workspace && company ? user.entities.find(({ name }) => name === company)?.id : undefined;
+      const data = token ? await privateRequest(token, { action: "list-directory", values: { entityId, query: text, page } })
+        : TickyDirectory.page(companies().filter((name) => enabled("directory", name))
+          .flatMap((name) => TickyDirectory.cards(db.staff.filter((person) => person.company === name), name)), text, page);
+      if (!results.isConnected || id !== sequence) return;
+      results.replaceChildren(table("Colleagues", ["Name", "Position", "Company", "Site", "Department"],
+        data.entries.map(({ name, role, company, site, department }) => [name, role, company, site, department])));
+      if (data.more || data.page > 0) results.append(box("actions",
+        data.page > 0 ? btn("Previous page", () => load(data.page - 1, text)) : null,
+        data.more ? btn("Next page", () => load(data.page + 1, text)) : null));
+    } catch (error) {
+      if (results.isConnected && id === sequence) results.replaceChildren(el("p", error.message));
+    }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    load(0, query.value.trim());
+  };
+  load(0, "");
+}
+
 function render() {
   const tenantAdmin = user.role === "tenant-admin";
   const admin = tenantAdmin || user.role === "module-admin";
@@ -1298,7 +1332,7 @@ function render() {
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
   if (demoSettings) {
-    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links"].includes(id))) {
+    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory"].includes(id))) {
       if (!Object.values(navigation).flat().includes(app.pages[0])) navigation.WORKSPACE.push(app.pages[0]);
     }
   }
@@ -1398,6 +1432,8 @@ function render() {
     meetingRooms(tools);
   } else if (page === "Connected apps") {
     connectedAppsBoard();
+  } else if (page === "Directory") {
+    workplaceDirectory();
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");

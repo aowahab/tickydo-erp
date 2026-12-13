@@ -14,6 +14,7 @@ const TickyWorkspace = (() => {
     { id: "rooms", name: "Meeting rooms", pages: ["Meeting rooms"], employee: ["Meeting rooms"],
       actions: ["room-create", "room-book", "room-cancel"], data: [], optional: true },
     { id: "links", name: "Connected apps", pages: ["Connected apps"], employee: ["Connected apps"], actions: [], data: [], optional: true },
+    { id: "directory", name: "Directory", pages: ["Directory"], employee: ["Directory"], actions: [], data: [], optional: true },
   ];
   const ids = APPS.map(({ id }) => id);
   const defaultIds = APPS.filter(({ optional }) => !optional).map(({ id }) => id);

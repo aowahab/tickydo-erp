@@ -19,6 +19,7 @@ const notices = require("./notices");
 const meetingRooms = require("./meeting-rooms");
 const connectedApps = require("./connected-apps");
 const noticeAssistant = require("./notice-assistant");
+const directory = require("./directory");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -361,6 +362,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "list-rooms") return meetingRooms.list(tx, claims, context.workspaces, body.values);
       if (body.action === "list-connected-apps") return connectedApps.list(tx, claims, context.workspaces, body.values);
       if (body.action === "ask-notices") return noticeAssistant.prepare(tx, claims, context.workspaces, body.values);
+      if (body.action === "list-directory") return directory.list(claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);
       return read(tx, claims, context);
