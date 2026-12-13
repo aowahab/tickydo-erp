@@ -6,7 +6,7 @@ const { createHash } = require("node:crypto");
 const handle = require("../hr/service");
 const { database } = require("../hr/foundation/store");
 const { provision } = require("../hr/foundation/provision");
-const { simulate } = require("../hr/foundation/notifications");
+const { queueEscalations, simulate } = require("../hr/foundation/notifications");
 
 const key = (character) => "Bearer " + character.repeat(64);
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -55,7 +55,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   await provision(db, { tenants: [alpha, beta] });
   assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id),
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
-      "007-final-approval", "008-approval-deadlines", "009-approval-escalation"]);
+      "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -462,7 +462,8 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   assert.equal((await escalate(deadlinePolicy.body.revision, "escalation")).status, 409);
   assert.deepEqual((await escalate(escalatedPolicy.body.revision, "escalation")).body.revision, escalatedPolicy.body.revision);
   const channels = { entityId: "shared", channels: ["email"] };
-  const notifications = await action("f", escalatedPolicy.body.revision, "set-notification-policy", channels);
+  const both = { ...channels, channels: ["email", "sms"] };
+  const notifications = await action("f", escalatedPolicy.body.revision, "set-notification-policy", both);
   assert.equal((await action("a", null, "set-notification-preference", channels)).status, 200);
   const hired = await action("a", notifications.body.revision, "staff", employee(company, "Fictional employee"));
   const person = hired.body.data.staff[0];
@@ -490,10 +491,20 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   assert.equal(olderTask.dueAt, "2026-01-03T10:00:00.000Z");
   assert.equal(olderTask.overdue, true);
   assert.equal(olderTask.escalation, undefined);
+  assert.equal(await queueEscalations(db, tenant), 0);
+  assert.equal((await action("0", null, "set-notification-preference", both)).status, 200);
+  assert.equal(await queueEscalations(db, "route-beta"), 0);
+  assert.equal(await queueEscalations(db, tenant), 2);
+  assert.equal(await queueEscalations(db, tenant), 0);
   const [firstAlert] = (await request("0")).body.workspace.inbox;
   assert.deepEqual([firstAlert.escalation, firstAlert.stage, firstAlert.record, firstAlert.overdue, firstAlert.actions],
     [true, "first", decision.id, true, []]);
   assert.equal(firstAlert.dueAt, olderTask.dueAt);
+  assert.deepEqual(firstAlert.deliveries, [{ channel: "email", status: "queued" }, { channel: "sms", status: "queued" }]);
+  assert.equal((await action("0", null, "set-notification-preference", channels)).status, 200);
+  assert.deepEqual(await simulate(db, tenant), { simulated: 1, suppressed: 1 });
+  assert.deepEqual((await request("0")).body.workspace.inbox[0].deliveries,
+    [{ channel: "email", status: "simulated" }, { channel: "sms", status: "suppressed" }]);
   assert.equal((await request("0")).body.data.leave[0].reviewAllowed, false);
   assert.deepEqual((await request("a")).body.workspace.inbox, []);
   const dismissal = { id: firstAlert.id, company };
@@ -539,6 +550,7 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   assert.equal(finalAlert.stage, "final");
   assert.equal(finalAlert.read, false);
   assert.notEqual(finalAlert.id, firstAlert.id);
+  assert.equal(await queueEscalations(db, tenant), 1);
   const approved = await action("e", reassigned.body.revision, "approve", decision);
   assert.equal(approved.body.data.leave[0].status, "Approved");
   assert.equal(approved.body.data.leave[0].reviewerId, "review-c");
@@ -546,6 +558,7 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   const [notice] = (await request("a")).body.workspace.inbox;
   assert.deepEqual(notice.deliveries, [{ channel: "email", status: "queued" }]);
   assert.equal(notice.dueAt, undefined);
+  assert.deepEqual(await simulate(db, tenant), { simulated: 1, suppressed: 1 });
 
   const payroll = await action("a", approved.body.revision, "pay", {
     company, employee: person.id, month: "2026-10", tax: 0, benefits: 0, deductions: 0,

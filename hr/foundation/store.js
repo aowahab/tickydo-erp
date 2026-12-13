@@ -13,6 +13,7 @@ const MIGRATIONS = [
   { id: "007-final-approval", statements: require("./migrations/007-final-approval") },
   { id: "008-approval-deadlines", statements: require("./migrations/008-approval-deadlines") },
   { id: "009-approval-escalation", statements: require("./migrations/009-approval-escalation") },
+  { id: "010-escalation-delivery", statements: require("./migrations/010-escalation-delivery") },
 ];
 let ready;
 

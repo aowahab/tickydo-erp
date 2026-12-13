@@ -2,6 +2,8 @@
 
 **Approval routing → Edit escalation** lets the company administrator choose one active reviewer to monitor overdue assigned approvals. The Inbox shows an escalation alert when the applicable leave, payroll, or exit clearance deadline expires. Requests routed to a named reviewer are eligible. Requests open to the company reviewer pool already appear as tasks for those reviewers. Escalation starts off for each company.
 
+The [next increment](escalation-delivery.md) also queues opted-in Email and SMS jobs for those alerts.
+
 | Requirements | Status | Implementation and evidence | Open work |
 | --- | --- | --- | --- |
 | A01, C02, E01, E02, E03 · Escalation settings | Verified locally | `009-approval-escalation` stores the company-scoped recipient. Settings require a current revision and an active company reviewer grant. SQLite tests cover unauthorized accounts and companies, stale edits, switching off, and the audit event. | Department-specific or multi-tier escalation policies and PostgreSQL validation |

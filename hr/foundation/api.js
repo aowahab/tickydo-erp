@@ -13,6 +13,7 @@ const deadlines = require("./approval-deadlines");
 const escalation = require("./approval-escalation");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
+const preferenceRoles = ["hr", "employee", "reviewer"];
 const adminActions = ["set-modules", "set-notification-policy", "set-branding", "set-approval-routes", "set-approval-deadlines",
   "set-approval-escalation"];
 
@@ -21,7 +22,7 @@ async function access(tx, claims, kind, action) {
   const admin = role === "module-admin";
   // Settings changes must wait for decisions using the current entitlements and opt-ins.
   const changingSettings = admin ? adminActions.includes(action)
-    : ["hr", "employee"].includes(role) && action === "set-notification-preference";
+    : preferenceRoles.includes(role) && action === "set-notification-preference";
   const lock = kind === "pg" ? (changingSettings ? " FOR UPDATE" : " FOR SHARE") : "";
   const tenant = await tx.get("SELECT id,name FROM tickyone_tenant WHERE id=?" + lock, [tenantId]);
   if (!tenant) throw new AppError(403, "Access denied.");
@@ -185,11 +186,7 @@ function reviewStep(workspace, module, record) {
 }
 
 async function inboxItems(tx, claims, context, workspace, now, data = scopedData(claims, context, workspace)) {
-  const candidates = workspaceApps.inbox(data, actorFor(claims, context.actor.name, workspace),
-    (module, record) => reviewStep(workspace, module, record), () => workspace.escalationReviewer);
-  if (!candidates.length) return [];
-  const due = await deadlines.dueDates(tx, claims.tenantId, workspace, candidates, data, now);
-  return candidates.map((item) => workspaceApps.withApprovalDeadline(item, due.get(item.id))).filter(Boolean);
+  return escalation.inboxItems(tx, claims.tenantId, workspace, actorFor(claims, context.actor.name, workspace), data, now);
 }
 
 async function read(tx, claims, context) {
@@ -240,7 +237,7 @@ async function read(tx, claims, context) {
           .filter((module) => !workspace.approvalRoutes[module] || workspace.approvalRoutes[module] === claims.subjectId ||
             workspace.finalApprovalRoutes[module] === claims.subjectId),
       } : {}),
-      ...(["hr", "employee"].includes(claims.role) ? {
+      ...(preferenceRoles.includes(claims.role) ? {
         notification: {
           available: await notifications.policy(tx, claims.tenantId, workspace.id),
           selected: await notifications.preference(tx, claims.tenantId, workspace.id, claims.subjectId),
@@ -264,7 +261,7 @@ async function write(tx, claims, context, body) {
   if (!body.values || typeof body.values !== "object" || Array.isArray(body.values)) throw new AppError(400, "Invalid fields.");
   if (body.action === "company") throw new AppError(403, "Company setup requires the organization administrator.");
   if (body.action === "set-notification-preference") {
-    if (!["hr", "employee"].includes(claims.role)) throw new AppError(403, "Notification preferences are unavailable.");
+    if (!preferenceRoles.includes(claims.role)) throw new AppError(403, "Notification preferences are unavailable.");
     const entity = context.workspaces.find(({ id }) => id === body.values.entityId);
     if (!entity) throw new AppError(403, "Company access denied.");
     const channels = notifications.normalize(body.values.channels);

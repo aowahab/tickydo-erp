@@ -3,6 +3,17 @@
 const { AppError } = require("../../lib/errors");
 const { advanceCompanyRevision } = require("./store");
 const routing = require("./approval-routing");
+const deadlines = require("./approval-deadlines");
+const workspaceApps = require("../../public/tickyone/workspace");
+
+async function inboxItems(tx, tenantId, entity, actor, data, now, escalationOnly = false) {
+  const candidates = workspaceApps.inbox(data, actor, (module, record) =>
+    workspaceApps.reviewStep(entity.approvalRoutes[module], entity.finalApprovalRoutes[module], record),
+  () => entity.escalationReviewer).filter((item) => !escalationOnly || item.escalation);
+  if (!candidates.length) return [];
+  const due = await deadlines.dueDates(tx, tenantId, entity, candidates, data, now);
+  return candidates.map((item) => workspaceApps.withApprovalDeadline(item, due.get(item.id))).filter(Boolean);
+}
 
 async function update(tx, tenantId, entity, reviewer) {
   if (typeof reviewer !== "string") throw new AppError(400, "Choose a reviewer or turn escalation off.");
@@ -20,4 +31,4 @@ async function update(tx, tenantId, entity, reviewer) {
   return revision;
 }
 
-module.exports = { update };
+module.exports = { update, inboxItems };

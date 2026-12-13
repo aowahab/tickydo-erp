@@ -4,6 +4,7 @@ const workspace = require("../../public/tickyone/workspace");
 const { AppError } = require("../../lib/errors");
 const moduleSelection = require("./modules");
 const { advanceCompanyRevision } = require("./store");
+const escalationDelivery = require("./escalation-delivery");
 
 const channelIds = Object.keys(workspace.channels);
 
@@ -59,13 +60,35 @@ async function enqueueDecision(tx, tenant, entity, snapshot, event) {
   if (!record?.authorId) return;
   const module = workspace.moduleForData(list);
   const channels = await eligible(tx, tenant, entity, record.authorId, module, record.employee);
+  await enqueue(tx, tenant, {
+    entityId: entity, subjectId: record.authorId, noticeId: workspace.noticeId(list, record),
+    module, employee: record.employee, channels,
+  }, "decision", event.at);
+}
+
+async function enqueue(tx, tenant, delivery, kind, timestamp) {
+  const { entityId, subjectId, noticeId, module, employee, channels } = delivery;
+  let inserted = 0;
   for (const channel of channels) {
-    await tx.run(`INSERT INTO tickyone_notification_outbox
-      (tenant_id,entity_id,subject_id,notice_id,module,employee_id,channel,status,created_at)
-      VALUES (?,?,?,?,?,?,?,'queued',?)
+    const result = await tx.run(`INSERT INTO tickyone_notification_outbox
+      (tenant_id,entity_id,subject_id,notice_id,module,employee_id,channel,status,created_at,kind)
+      VALUES (?,?,?,?,?,?,?,'queued',?,?)
       ON CONFLICT (tenant_id,entity_id,subject_id,notice_id,channel) DO NOTHING`,
-    [tenant, entity, record.authorId, workspace.noticeId(list, record), module, record.employee, channel, event.at]);
+    [tenant, entityId, subjectId, noticeId, module, employee, channel, timestamp, kind]);
+    inserted += result.changes;
   }
+  return inserted;
+}
+
+async function queueEscalations(db, tenant) {
+  if (db.kind !== "sqlite") throw new Error("The escalation scanner requires a local SQLite database.");
+  return db.tx(async (tx) => {
+    const now = Date.now();
+    const active = await escalationDelivery.eligibleAlerts(tx, tenant, now);
+    let queued = 0;
+    for (const alert of active.values()) queued += await enqueue(tx, tenant, alert, "escalation", new Date(now).toISOString());
+    return queued;
+  });
 }
 
 async function deliveries(tx, tenant, entity, subject) {
@@ -80,18 +103,23 @@ async function simulate(db, tenant) {
       LEFT JOIN tickyone_module_selection m ON m.tenant_id=q.tenant_id AND m.entity_id=q.entity_id
       WHERE q.tenant_id=? AND q.status='queued'
       ORDER BY q.created_at,q.entity_id,q.subject_id,q.notice_id,q.channel LIMIT 100`, [tenant]);
+    const now = Date.now();
+    const active = jobs.some(({ kind }) => kind === "escalation")
+      ? await escalationDelivery.eligibleAlerts(tx, tenant, now) : new Map();
     const totals = { simulated: 0, suppressed: 0 };
     for (const job of jobs) {
-      const channels = moduleSelection.selected(job.modules).includes(job.module)
-        ? await eligible(tx, tenant, job.entity_id, job.subject_id, job.module, job.employee_id) : [];
+      const channels = job.kind === "escalation"
+        ? active.get(escalationDelivery.key(job.entity_id, job.subject_id, job.notice_id))?.channels || []
+        : moduleSelection.selected(job.modules).includes(job.module)
+          ? await eligible(tx, tenant, job.entity_id, job.subject_id, job.module, job.employee_id) : [];
       const status = channels.includes(job.channel) ? "simulated" : "suppressed";
       await tx.run(`UPDATE tickyone_notification_outbox SET status=?,processed_at=?
         WHERE tenant_id=? AND entity_id=? AND subject_id=? AND notice_id=? AND channel=? AND status='queued'`,
-      [status, new Date().toISOString(), tenant, job.entity_id, job.subject_id, job.notice_id, job.channel]);
+      [status, new Date(now).toISOString(), tenant, job.entity_id, job.subject_id, job.notice_id, job.channel]);
       totals[status]++;
     }
     return totals;
   });
 }
 
-module.exports = { normalize, policy, preference, setPolicy, setPreference, enqueueDecision, deliveries, simulate };
+module.exports = { normalize, policy, preference, setPolicy, setPreference, enqueueDecision, deliveries, queueEscalations, simulate };

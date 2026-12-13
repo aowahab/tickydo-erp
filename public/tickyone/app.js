@@ -122,6 +122,7 @@ const sandboxRead = new Set();
 const demoModules = new Map();
 const demoChannels = new Map();
 const demoPreferences = new Map();
+const demoAlertPreferences = new Map();
 const demoDeliveries = new Map();
 const demoBranding = new Map();
 const demoApprovalRoutes = new Map();
@@ -137,12 +138,16 @@ const demoReviewers = [
   { id: "sample-reviewer-b", name: "Sample reviewer B" },
 ];
 let demoReviewer = demoReviewers[0];
+let demoRecipient = "";
 const defaultBranding = { displayName: "", theme: "standard" };
 const themeLabels = TickyWorkspace.themes;
 const channelLabels = TickyWorkspace.channels;
 const channelIds = Object.keys(channelLabels);
 const demoAvailable = (name) => demoChannels.get(name) || channelIds;
-const demoChosen = (name) => (demoPreferences.get(name) || []).filter((channel) => demoAvailable(name).includes(channel));
+const demoPreferenceKey = (name, recipient) => JSON.stringify([name, recipient]);
+const demoChosen = (name, recipient = "") =>
+  ((recipient ? demoAlertPreferences.get(demoPreferenceKey(name, recipient)) : demoPreferences.get(name)) || [])
+    .filter((channel) => demoAvailable(name).includes(channel));
 const enabled = (module, entity) => {
   const modules = workspace ? user.entities.find(({ name }) => name === entity)?.modules
     : (user.role === "demo" && demoModules.get(entity)?.modules) || TickyWorkspace.ids;
@@ -157,6 +162,19 @@ const identity = (s) => s.code + " · " + s.name;
 function demoReviewStep(module, record) {
   return TickyWorkspace.reviewStep(demoApprovalRoutes.get(record.company)?.[module],
     demoFinalRoutes.get(record.company)?.[module], record);
+}
+function demoInboxItems(reviewer) {
+  const now = Date.now();
+  return TickyWorkspace.inbox(db, { ...demo, subjectId: reviewer.id }, demoReviewStep, (name) => demoEscalation.get(name))
+    .filter((item) => (!company || item.company === company) && enabled(TickyWorkspace.moduleForData(item.list), item.company))
+    .map((item) => {
+      if (!item.actions.length && !item.escalation) return item;
+      const module = TickyWorkspace.moduleForData(item.list);
+      const record = db[item.list].find(({ id, company }) => id === item.record && company === item.company);
+      const submitted = db.events.find(({ action, record }) => action === item.list && record === item.record)?.at;
+      return TickyWorkspace.withApprovalDeadline(item,
+        TickyWorkspace.approvalDeadline(demoHoursFor(item.company)[module], record, item.stage, now, submitted));
+    }).filter((item) => item && !sandboxRead.has(item.id));
 }
 function canReview(module, record) {
   if (user.role === "demo") {
@@ -525,15 +543,26 @@ function approvalSettings() {
 }
 
 function notificationPreferences() {
+  if (user.role === "demo") {
+    const pick = select([["", "Sandbox HR"], ...demoReviewers.map(({ id, name }) => [id, name])], demoRecipient);
+    pick.onchange = () => {
+      demoRecipient = pick.value;
+      render();
+    };
+    view.append(el("label", "Demo notification recipient", pick));
+  }
   const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
-    id: name, name, notification: { available: demoAvailable(name), selected: demoChosen(name) },
+    id: name, name, notification: { available: demoAvailable(name), selected: demoChosen(name, demoRecipient) },
   }));
-  view.append(el("p", "Choose channels for decisions on your requests. This build simulates delivery."));
+  view.append(el("p", user.role === "reviewer" || (user.role === "demo" && demoRecipient)
+    ? "Choose channels for overdue approval alerts. This build simulates delivery."
+    : "Choose channels for decisions on your requests. This build simulates delivery."));
   for (const { id, name, notification: { available, selected } } of entities) {
     if (company && company !== name) continue;
     const active = available.filter((channel) => selected.includes(channel));
     const edit = btn("Edit preferences", () => editChannels("Notifications for " + name, available, active, async (channels) => {
       if (token) await save("set-notification-preference", { entityId: id, channels });
+      else if (demoRecipient) demoAlertPreferences.set(demoPreferenceKey(name, demoRecipient), channels);
       else demoPreferences.set(name, channels);
     }));
     view.append(el("article", box("line", el("h2", name), available.length ? edit : null),
@@ -544,7 +573,7 @@ function notificationPreferences() {
 function render() {
   const admin = user.role === "module-admin";
   const demoSettings = user.role === "demo";
-  const canSetNotifications = demoSettings || (workspace && ["hr", "employee"].includes(user.role));
+  const canSetNotifications = demoSettings || (workspace && ["hr", "employee", "reviewer"].includes(user.role));
   const scopedApps = workspace || (demoSettings && demoModules.size > 0);
   const allCompanies = db.companies.map((entry) => entry.company);
   const brandingFor = (name) => (workspace ? user.entities.find((entity) => entity.name === name)?.branding
@@ -652,6 +681,25 @@ function render() {
   if (page === "Module settings") {
     moduleSettings();
   } else if (page === "Approval routing") {
+    if (demoSettings) {
+      const result = el("output");
+      tools.append(btn("Scan overdue approvals", () => {
+        let queued = 0;
+        for (const reviewer of demoReviewers) {
+          for (const item of demoInboxItems(reviewer)) {
+            if (!item.escalation) continue;
+            const job = demoDeliveries.get(item.id) || { company: item.company, recipient: reviewer.id, deliveries: [] };
+            for (const channel of demoChosen(item.company, reviewer.id)) {
+              if (job.deliveries.some((delivery) => delivery.channel === channel)) continue;
+              job.deliveries.push({ channel, status: "queued" });
+              queued++;
+            }
+            if (job.deliveries.length) demoDeliveries.set(item.id, job);
+          }
+        }
+        result.textContent = queued + " escalation " + (queued === 1 ? "delivery" : "deliveries") + " queued.";
+      }), result);
+    }
     approvalSettings();
   } else if (page === "Notifications") {
     notificationPreferences();
@@ -661,6 +709,7 @@ function render() {
       return el("article", pages.length > 1 || name !== pages[0] ? el("h2", name) : null, box("actions", links));
     })) : el("article", el("p", "No apps available for this selection.")));
   } else if (page === "Inbox") {
+    const demoItems = demoSettings ? demoInboxItems(demoReviewer) : [];
     if (demoSettings) {
       const pick = select(demoReviewers.map(({ id, name }) => [id, name]), demoReviewer.id);
       pick.onchange = () => {
@@ -668,11 +717,14 @@ function render() {
         render();
       };
       tools.append(el("label", "Demo reviewer", pick));
-      const jobs = [...demoDeliveries.values()].filter((job) => !company || job.company === company);
-      if (jobs.some(({ deliveries }) => deliveries.some(({ status }) => status === "queued"))) {
+      const jobs = [...demoDeliveries.entries()].filter(([, job]) =>
+        (!company || job.company === company) && (!job.recipient || job.recipient === demoReviewer.id));
+      if (jobs.some(([, job]) => job.deliveries.some(({ status }) => status === "queued"))) {
         tools.append(btn("Simulate delivery", () => {
-          for (const job of jobs) {
-            const chosen = enabled(job.module, job.company) ? demoChosen(job.company) : [];
+          const activeAlerts = new Set(demoInboxItems(demoReviewer).filter((item) => item.escalation).map(({ id }) => id));
+          for (const [id, job] of jobs) {
+            const eligible = job.recipient ? activeAlerts.has(id) : enabled(job.module, job.company);
+            const chosen = eligible ? demoChosen(job.company, job.recipient) : [];
             for (const delivery of job.deliveries) {
               if (delivery.status === "queued") {
                 delivery.status = chosen.includes(delivery.channel) ? "simulated" : "suppressed";
@@ -683,21 +735,10 @@ function render() {
         }));
       }
     }
-    const now = Date.now();
-    const items = (workspace?.inbox || (demoSettings
-      ? TickyWorkspace.inbox(db, { ...user, subjectId: demoReviewer.id }, demoReviewStep, (name) => demoEscalation.get(name))
-      : TickyWorkspace.inbox(db, user)))
+    const items = (workspace?.inbox || (demoSettings ? demoItems : TickyWorkspace.inbox(db, user)))
       .filter((item) => (!company || item.company === company) && enabled(TickyWorkspace.moduleForData(item.list), item.company) &&
         !item.read)
-      .map((item) => {
-        if (!demoSettings || (!item.actions.length && !item.escalation)) return item;
-        const module = TickyWorkspace.moduleForData(item.list);
-        const record = db[item.list].find(({ id, company }) => id === item.record && company === item.company);
-        const submitted = db.events.find(({ action, record }) => action === item.list && record === item.record)?.at;
-        return TickyWorkspace.withApprovalDeadline(item,
-          TickyWorkspace.approvalDeadline(demoHoursFor(item.company)[module], record, item.stage, now, submitted));
-      })
-      .filter((item) => item && !sandboxRead.has(item.id))
+      .filter((item) => !sandboxRead.has(item.id))
       .sort((a, b) => Number(Boolean(b.overdue)) - Number(Boolean(a.overdue)) ||
         Number(Boolean(b.actions.length)) - Number(Boolean(a.actions.length)) ||
         (a.dueAt || "9999").localeCompare(b.dueAt || "9999"));
