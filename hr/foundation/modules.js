@@ -2,6 +2,7 @@
 
 const { ids } = require("../../public/tickyone/workspace");
 const { AppError } = require("../../lib/errors");
+const { advanceCompanyRevision } = require("./store");
 
 function normalize(modules) {
   if (!Array.isArray(modules) || modules.some((id) => !ids.includes(id)) ||
@@ -17,13 +18,11 @@ async function update(tx, tenantId, entity, desired) {
   if (desired.length === entity.modules.length && desired.every((id) => entity.modules.includes(id))) {
     return null;
   }
-  const saved = await tx.get(`UPDATE tickyone_company_workspace SET revision=revision+1
-    WHERE tenant_id=? AND entity_id=? AND revision=? RETURNING revision`, [tenantId, entity.id, entity.revision]);
-  if (!saved) throw new AppError(409, "Data changed. Refresh before retrying.");
+  const revision = await advanceCompanyRevision(tx, tenantId, entity);
   await tx.run(`INSERT INTO tickyone_module_selection (tenant_id,entity_id,modules) VALUES (?,?,?)
     ON CONFLICT (tenant_id,entity_id) DO UPDATE SET modules=excluded.modules`,
   [tenantId, entity.id, JSON.stringify(desired)]);
-  return saved.revision;
+  return revision;
 }
 
 module.exports = { normalize, selected, update };

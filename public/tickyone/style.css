@@ -2,23 +2,43 @@
   box-sizing: border-box;
 }
 body {
+  --brand-nav: #103538;
+  --brand-action: #136d60;
+  --brand-selected: #b6f5d5;
   margin: 0;
   background: #f3f6f7;
   color: #163638;
   font: 14px/1.5 system-ui;
+}
+body[data-brand="navy"] {
+  --brand-nav: #172d4c;
+  --brand-action: #245a92;
+  --brand-selected: #cae6ff;
+}
+body[data-brand="forest"] {
+  --brand-nav: #243824;
+  --brand-action: #365e37;
+  --brand-selected: #daedbf;
+}
+body[data-brand="plum"] {
+  --brand-nav: #3d2540;
+  --brand-action: #703b69;
+  --brand-selected: #f5d9ef;
 }
 aside {
   position: fixed;
   inset: 0 auto 0 0;
   width: 224px;
   overflow: auto;
-  background: #103538;
+  background: var(--brand-nav);
   color: white;
   padding: 22px 14px;
 }
-strong {
+#workspace-brand {
+  display: block;
   font-size: 23px;
   padding: 10px;
+  overflow-wrap: anywhere;
 }
 nav small {
   display: block;
@@ -44,7 +64,7 @@ button {
 button:hover,
 nav button.active,
 .primary {
-  background: #136d60;
+  background: var(--brand-action);
   color: white;
 }
 nav button {
@@ -56,8 +76,8 @@ nav button {
   border: 0;
 }
 nav button.active {
-  background: #b6f5d5;
-  color: #143d37;
+  background: var(--brand-selected);
+  color: var(--brand-nav);
 }
 main {
   margin-left: 224px;
@@ -115,7 +135,7 @@ dialog {
   min-width: 150px;
 }
 .metric:first-child {
-  background: #103538;
+  background: var(--brand-nav);
   color: white;
 }
 .metric b {

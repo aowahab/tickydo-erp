@@ -8,6 +8,7 @@ const MIGRATIONS = [
   { id: "002-workspace", statements: require("./migrations/002-workspace") },
   { id: "003-module-admin", statements: require("./migrations/003-module-admin") },
   { id: "004-notifications", statements: require("./migrations/004-notifications") },
+  { id: "005-company-branding", statements: require("./migrations/005-company-branding") },
 ];
 let ready;
 
@@ -44,4 +45,11 @@ function database() {
   return ready;
 }
 
-module.exports = { database };
+async function advanceCompanyRevision(tx, tenantId, entity) {
+  const updated = await tx.get(`UPDATE tickyone_company_workspace SET revision=revision+1
+    WHERE tenant_id=? AND entity_id=? AND revision=? RETURNING revision`, [tenantId, entity.id, entity.revision]);
+  if (!updated) throw new AppError(409, "Data changed. Refresh before retrying.");
+  return updated.revision;
+}
+
+module.exports = { database, advanceCompanyRevision };

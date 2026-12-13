@@ -121,6 +121,9 @@ const demoModules = new Map();
 const demoChannels = new Map();
 const demoPreferences = new Map();
 const demoDeliveries = new Map();
+const demoBranding = new Map();
+const defaultBranding = { displayName: "", theme: "standard" };
+const themeLabels = TickyWorkspace.themes;
 const channelLabels = TickyWorkspace.channels;
 const channelIds = Object.keys(channelLabels);
 const demoAvailable = (name) => demoChannels.get(name) || channelIds;
@@ -200,7 +203,7 @@ function connectLocationFields(form) {
 function modal(title, fields, submit, summary = "") {
   const form = el("form", el("h2", title), el("p", summary));
   const error = el("output");
-  for (const [name, label, type = "text", value] of fields) {
+  for (const [name, label, type = "text", value, optional = false] of fields) {
     const input = Array.isArray(type) ? select(type, value) : el("input");
     if (!Array.isArray(type)) {
       input.type = type;
@@ -211,7 +214,7 @@ function modal(title, fields, submit, summary = "") {
       if (type === "number") input.min = 0;
     }
     input.name = name;
-    input.required = type !== "checkbox";
+    input.required = type !== "checkbox" && !optional;
     const field = type === "checkbox" ? el("label", input, label) : el("label", label, input);
     if (type === "checkbox") field.className = "checkbox-field";
     form.append(field);
@@ -367,9 +370,10 @@ function slip(p) {
 function moduleSettings() {
   const catalog = TickyWorkspace.catalogue("hr", TickyWorkspace.ids);
   const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
-    id: name, name, notificationChannels: demoAvailable(name), ...(demoModules.get(name) || { modules: TickyWorkspace.ids }),
+    id: name, name, branding: demoBranding.get(name) || defaultBranding,
+    notificationChannels: demoAvailable(name), ...(demoModules.get(name) || { modules: TickyWorkspace.ids }),
   }));
-  for (const { id, name, modules, latestChange, notificationChannels } of entities) {
+  for (const { id, name, modules, latestChange, notificationChannels, branding } of entities) {
     if (company && company !== name) continue;
     const change = btn("Edit apps", () => modal(
       "Apps for " + name,
@@ -390,9 +394,25 @@ function moduleSettings() {
       },
       "Members choose whether to queue decision alerts. Delivery is simulated in this build.",
     ));
-    view.append(el("article", box("line", el("h2", name), box("actions", change, channels)),
+    const editBranding = btn("Edit branding", () => modal(
+      "Branding for " + name,
+      [
+        ["displayName", "Workspace display name", "text", branding.displayName, true],
+        ["theme", "Color theme", Object.entries(themeLabels), branding.theme],
+      ],
+      async (fields) => {
+        const desired = TickyWorkspace.normalizeBranding(fields);
+        if (!desired) throw Error("Choose a theme and use up to 60 characters on one line.");
+        if (token) await save("set-branding", { entityId: id, ...desired });
+        else demoBranding.set(name, desired);
+        company = name;
+      },
+      "Leave the display name blank to use the company name.",
+    ));
+    view.append(el("article", box("line", el("h2", name), box("actions", change, channels, editBranding)),
       el("p", catalog.filter((app) => modules.includes(app.id)).map((app) => app.name).join(" · ") || "No apps enabled."),
       el("p", "Notification channels · " + (notificationChannels.map((id) => channelLabels[id]).join(", ") || "Off")),
+      el("p", "Branding · " + (branding.displayName || name) + " · " + themeLabels[branding.theme]),
       latestChange ? el("p", "Last admin change by " + latestChange.actor + " · " + new Date(latestChange.at).toLocaleString()) : null));
   }
 }
@@ -425,6 +445,14 @@ function render() {
   const canSetNotifications = demoSettings || (workspace && ["hr", "employee"].includes(user.role));
   const scopedApps = workspace || (demoSettings && demoModules.size > 0);
   const allCompanies = db.companies.map((entry) => entry.company);
+  const brandingFor = (name) => (workspace ? user.entities.find((entity) => entity.name === name)?.branding
+    : demoSettings ? demoBranding.get(name) : null) || defaultBranding;
+  const brandCompany = company || (workspace && allCompanies.length === 1 ? allCompanies[0] : "");
+  const branding = brandingFor(brandCompany);
+  const brandTitle = branding.displayName || (branding.theme !== defaultBranding.theme ? brandCompany : "") || "TickyOne";
+  $("#workspace-brand").textContent = "◈ " + brandTitle;
+  document.body.dataset.brand = branding.theme;
+  document.title = brandTitle === "TickyOne" ? "TickyOne · Group HR" : brandTitle + " · TickyOne";
   const companiesInView = company ? [company] : allCompanies;
   const apps = (workspace?.apps || TickyWorkspace.catalogue(user.role, TickyWorkspace.ids))
     .filter(({ id }) => !scopedApps || companiesInView.some((name) => enabled(id, name)));
@@ -454,7 +482,10 @@ function render() {
   nav
     .querySelector(".active")
     ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  const filter = select([["", "All companies"], ...allCompanies], company);
+  const filter = select([["", "All companies"], ...allCompanies.map((name) => {
+    const alias = brandingFor(name).displayName;
+    return [name, alias && alias !== name ? alias + " · " + name : name];
+  })], company);
   filter.setAttribute("aria-label", "Company filter");
   filter.onchange = () => {
     company = filter.value;

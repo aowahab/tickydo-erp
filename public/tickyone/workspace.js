@@ -14,6 +14,13 @@ const TickyWorkspace = (() => {
   const moduleFor = (action) => APPS.find(({ actions }) => actions.includes(action))?.id;
   const moduleForData = (key) => APPS.find(({ data }) => data.includes(key))?.id;
   const channels = { email: "Email", sms: "SMS" };
+  const themes = { standard: "TickyOne teal", navy: "Navy", forest: "Forest green", plum: "Plum" };
+  function normalizeBranding({ displayName, theme }) {
+    if (typeof displayName !== "string" || typeof theme !== "string" || !Object.hasOwn(themes, theme)) return null;
+    const name = displayName.trim().normalize("NFC");
+    if ([...name].length > 60 || /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(displayName)) return null;
+    return { displayName: name, theme };
+  }
   const noticeId = (list, record) => [list, record.id, record.status].join(":");
   function catalogue(role, enabled) {
     return APPS.filter(({ id }) => enabled.includes(id)).flatMap(({ id, name, pages, employee }) => {
@@ -67,6 +74,6 @@ const TickyWorkspace = (() => {
     }));
   }
 
-  return { ids, moduleFor, moduleForData, channels, noticeId, reviewList, catalogue, project, inbox };
+  return { ids, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

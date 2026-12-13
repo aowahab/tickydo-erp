@@ -7,30 +7,34 @@ const { database } = require("./store");
 const { verifyKey } = require("./policy");
 const moduleSelection = require("./modules");
 const notifications = require("./notifications");
+const branding = require("./branding");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
+const adminActions = ["set-modules", "set-notification-policy", "set-branding"];
 
 async function access(tx, claims, kind, action) {
   const { tenantId, subjectId, role } = claims;
   const admin = role === "module-admin";
   // Settings changes must wait for decisions using the current entitlements and opt-ins.
-  const changingSettings = admin ? ["set-modules", "set-notification-policy"].includes(action)
+  const changingSettings = admin ? adminActions.includes(action)
     : ["hr", "employee"].includes(role) && action === "set-notification-preference";
   const lock = kind === "pg" ? (changingSettings ? " FOR UPDATE" : " FOR SHARE") : "";
   const tenant = await tx.get("SELECT id,name FROM tickyone_tenant WHERE id=?" + lock, [tenantId]);
   if (!tenant) throw new AppError(403, "Access denied.");
   const actor = await tx.get("SELECT name FROM tickyone_subject WHERE tenant_id=? AND id=? AND enabled=1", [tenantId, subjectId]);
   if (!actor) throw new AppError(403, "Access denied.");
-  const workspaces = await tx.all(`SELECT e.id,e.name,w.revision,m.modules${admin ? "" : ",w.content,g.employee_id"}
+  const workspaces = await tx.all(`SELECT e.id,e.name,w.revision,m.modules,b.display_name,b.theme${admin ? "" : ",w.content,g.employee_id"}
     FROM ${admin ? "tickyone_module_admin_grant" : "tickyone_grant"} g
     JOIN tickyone_entity e ON e.tenant_id=g.tenant_id AND e.id=g.entity_id
     JOIN tickyone_company_workspace w ON w.tenant_id=e.tenant_id AND w.entity_id=e.id
     LEFT JOIN tickyone_module_selection m ON m.tenant_id=e.tenant_id AND m.entity_id=e.id
+    LEFT JOIN tickyone_company_branding b ON b.tenant_id=e.tenant_id AND b.entity_id=e.id
     WHERE g.tenant_id=? AND g.subject_id=?${admin ? "" : " AND g.role=?"} ORDER BY e.name,e.id`,
   admin ? [tenantId, subjectId] : [tenantId, subjectId, role]);
   if (!workspaces.length) throw new AppError(403, "Access denied.");
   for (const workspace of workspaces) {
     workspace.modules = moduleSelection.selected(workspace.modules);
+    workspace.branding = { displayName: workspace.display_name ?? "", theme: workspace.theme ?? "standard" };
   }
   return { tenant, actor, workspaces };
 }
@@ -45,11 +49,17 @@ function requireRevision(body, entity) {
   }
 }
 
-async function manageModules(tx, claims, context, body) {
+async function recordAudit(tx, claims, entity, event) {
+  await tx.run(`INSERT INTO tickyone_audit
+    (tenant_id,entity_id,id,subject_id,actor,action,record_id,at) VALUES (?,?,?,?,?,?,?,?)`,
+  [claims.tenantId, entity.id, event.id, claims.subjectId, event.actor, event.action, event.record, event.at]);
+}
+
+async function manageSettings(tx, claims, context, body) {
   const { tenantId, subjectId, role } = claims;
   const { tenant, actor, workspaces } = context;
   if (body.action) {
-    if (!["set-modules", "set-notification-policy"].includes(body.action)) {
+    if (!adminActions.includes(body.action)) {
       throw new AppError(403, "Module administration access only.");
     }
     const entity = workspaces.find(({ id }) => id === body.values?.entityId);
@@ -65,24 +75,33 @@ async function manageModules(tx, claims, context, body) {
           JSON.stringify(entity.modules), JSON.stringify(desired), new Date().toISOString()]);
         Object.assign(entity, { modules: desired, revision });
       }
-    } else {
+    } else if (body.action === "set-notification-policy") {
       const channels = notifications.normalize(body.values.channels);
       const revision = await notifications.setPolicy(tx, tenantId, entity, channels);
       if (revision !== null) {
-        await tx.run(`INSERT INTO tickyone_audit
-          (tenant_id,entity_id,id,subject_id,actor,action,record_id,at) VALUES (?,?,?,?,?,?,?,?)`,
-        [tenantId, entity.id, crypto.randomUUID(), subjectId, actor.name,
-          "notification-channels", entity.id, new Date().toISOString()]);
+        await recordAudit(tx, claims, entity, {
+          id: crypto.randomUUID(), actor: actor.name, action: "notification-channels", record: entity.id, at: new Date().toISOString(),
+        });
         entity.revision = revision;
+      }
+    } else {
+      const desired = workspaceApps.normalizeBranding(body.values);
+      if (!desired) throw new AppError(400, "Choose a theme and use up to 60 characters on one line.");
+      const revision = await branding.update(tx, tenantId, entity, desired);
+      if (revision !== null) {
+        await recordAudit(tx, claims, entity, {
+          id: crypto.randomUUID(), actor: actor.name, action: "company-branding", record: entity.id, at: new Date().toISOString(),
+        });
+        Object.assign(entity, { branding: desired, revision });
       }
     }
   }
   const entities = [];
   const data = HR.empty();
-  for (const { id, name, modules } of workspaces) {
+  for (const { id, name, modules, branding } of workspaces) {
     const latestChange = await tx.get(`SELECT actor,at FROM tickyone_module_change
       WHERE tenant_id=? AND entity_id=? ORDER BY revision DESC LIMIT 1`, [tenantId, id]);
-    entities.push({ id, name, modules, latestChange, notificationChannels: await notifications.policy(tx, tenantId, id) });
+    entities.push({ id, name, modules, latestChange, branding, notificationChannels: await notifications.policy(tx, tenantId, id) });
     data.companies.push({ id, company: name });
   }
   return {
@@ -157,7 +176,7 @@ async function read(tx, claims, context) {
       })));
     }
     entities.push({
-      id: workspace.id, name: workspace.name, modules: workspace.modules,
+      id: workspace.id, name: workspace.name, modules: workspace.modules, branding: workspace.branding,
       sites: await locations(tx, claims.tenantId, workspace.id, claims.role),
       ...(["hr", "employee"].includes(claims.role) ? {
         notification: {
@@ -177,7 +196,7 @@ async function read(tx, claims, context) {
 }
 
 async function write(tx, claims, context, body) {
-  if (["set-modules", "set-notification-policy"].includes(body.action)) {
+  if (adminActions.includes(body.action)) {
     throw new AppError(403, "Module administration access required.");
   }
   if (!body.values || typeof body.values !== "object" || Array.isArray(body.values)) throw new AppError(400, "Invalid fields.");
@@ -231,8 +250,7 @@ async function write(tx, claims, context, body) {
     WHERE tenant_id=? AND entity_id=? AND revision=? RETURNING revision`,
   [JSON.stringify(snapshot), claims.tenantId, entity.id, entity.revision]);
   if (!saved) throw new AppError(409, "Data changed. Refresh before retrying.");
-  await tx.run(`INSERT INTO tickyone_audit (tenant_id,entity_id,id,subject_id,actor,action,record_id,at)
-    VALUES (?,?,?,?,?,?,?,?)`, [claims.tenantId, entity.id, event.id, claims.subjectId, event.actor, event.action, event.record, event.at]);
+  await recordAudit(tx, claims, entity, event);
   await notifications.enqueueDecision(tx, claims.tenantId, entity.id, snapshot, event);
   Object.assign(entity, { revision: saved.revision, content: JSON.stringify(snapshot) });
 }
@@ -248,7 +266,7 @@ async function handle({ method, headers = {}, body = {} }) {
     const db = await database();
     const result = await db.tx(async (tx) => {
       const context = await access(tx, claims, db.kind, body.action);
-      if (claims.role === "module-admin") return manageModules(tx, claims, context, body);
+      if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);
       return read(tx, claims, context);
     });

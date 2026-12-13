@@ -54,7 +54,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   const db = await database();
   await provision(db, { tenants: [alpha, beta] });
   assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id),
-    ["001-organization", "002-workspace", "003-module-admin", "004-notifications"]);
+    ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -284,4 +284,42 @@ test("decision alerts require company scope and opt-in, and simulations recheck 
   assert.equal((await action("c", hrRequest.body.revision, "reject", { company, id: secondId })).status, 200);
   assert.deepEqual((await request("a")).body.workspace.inbox.find(({ record }) => record === secondId).deliveries, []);
   assert.ok((await request("e")).body.workspace.inbox.some(({ record, status }) => record === secondId && status === "Rejected"));
+});
+
+test("company branding is scoped, audited, and independent of company record names", async () => {
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("f"))]: claims("brand-alpha", "settings", "module-admin"),
+    [digest(key("a"))]: claims("brand-alpha", "operator", "hr"),
+    [digest(key("b"))]: claims("brand-beta", "operator", "hr"),
+  });
+  const db = await database();
+  await provision(db, { tenants: [
+    { ...alpha, id: "brand-alpha", subjects: [alpha.subjects[0], subject("settings", "Sample admin", grants("module-admin", "shared"))] },
+    { ...beta, id: "brand-beta" },
+  ] });
+  const expectedDefault = { displayName: "", theme: "standard" };
+  const settings = (await request("f")).body;
+  assert.deepEqual(settings.user.entities[0].branding, expectedDefault);
+  const company = "Shared Company";
+  const brand = { entityId: "shared", displayName: "  ডেল্টা পিপল  ", theme: "plum" };
+  assert.equal((await action("a", settings.revision, "set-branding", brand)).status, 403);
+  assert.equal((await action("f", settings.revision, "set-branding", { ...brand, entityId: "retail" })).status, 403);
+  for (const fields of [{ theme: "custom.css" }, { displayName: "A".repeat(61) }, { displayName: "Company\u202e" }]) {
+    assert.equal((await action("f", settings.revision, "set-branding", { ...brand, ...fields })).status, 400);
+  }
+  const result = await action("f", settings.revision, "set-branding", brand);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.user.entities[0].branding, { displayName: "ডেল্টা পিপল", theme: "plum" });
+  const read = (await request("a")).body;
+  assert.deepEqual(read.user.entities.find(({ id }) => id === "retail").branding, expectedDefault);
+  assert.deepEqual((await request("b")).body.user.entities[0].branding, expectedDefault);
+  assert.equal(read.data.companies.find(({ id }) => id === "shared").company, company);
+  assert.equal(read.data.events.filter(({ action }) => action === "company-branding").length, 1);
+  assert.equal((await action("f", settings.revision, "set-branding", brand)).status, 409);
+  assert.deepEqual((await action("f", result.body.revision, "set-branding", brand)).body.revision, result.body.revision);
+  assert.equal((await action("a", read.revision, "staff", employee("ডেল্টা পিপল", "Blocked"))).status, 403);
+  const staff = await action("a", read.revision, "staff", employee(company, "Sample staff"));
+  assert.equal(staff.body.data.staff[0].company, company);
+  const reset = await action("f", staff.body.revision, "set-branding", { entityId: "shared", ...expectedDefault });
+  assert.deepEqual(reset.body.user.entities[0].branding, expectedDefault);
 });

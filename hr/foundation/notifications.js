@@ -3,6 +3,7 @@
 const workspace = require("../../public/tickyone/workspace");
 const { AppError } = require("../../lib/errors");
 const moduleSelection = require("./modules");
+const { advanceCompanyRevision } = require("./store");
 
 const channelIds = Object.keys(workspace.channels);
 
@@ -26,12 +27,10 @@ async function preference(tx, tenant, entity, subject) {
 async function setPolicy(tx, tenant, entity, channels) {
   const current = await policy(tx, tenant, entity.id);
   if (current.length === channels.length && current.every((id) => channels.includes(id))) return null;
-  const updated = await tx.get(`UPDATE tickyone_company_workspace SET revision=revision+1
-    WHERE tenant_id=? AND entity_id=? AND revision=? RETURNING revision`, [tenant, entity.id, entity.revision]);
-  if (!updated) throw new AppError(409, "Data changed. Refresh before retrying.");
+  const revision = await advanceCompanyRevision(tx, tenant, entity);
   await tx.run(`INSERT INTO tickyone_notification_policy (tenant_id,entity_id,channels) VALUES (?,?,?)
     ON CONFLICT (tenant_id,entity_id) DO UPDATE SET channels=excluded.channels`, [tenant, entity.id, JSON.stringify(channels)]);
-  return updated.revision;
+  return revision;
 }
 
 async function setPreference(tx, tenant, entity, subject, channels) {
