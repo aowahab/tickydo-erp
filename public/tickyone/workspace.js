@@ -13,6 +13,7 @@ const TickyWorkspace = (() => {
       actions: ["notice-create", "notice-edit", "notice-publish", "notice-archive"], data: [], optional: true },
     { id: "rooms", name: "Meeting rooms", pages: ["Meeting rooms"], employee: ["Meeting rooms"],
       actions: ["room-create", "room-book", "room-cancel"], data: [], optional: true },
+    { id: "links", name: "Connected apps", pages: ["Connected apps"], employee: ["Connected apps"], actions: [], data: [], optional: true },
   ];
   const ids = APPS.map(({ id }) => id);
   const defaultIds = APPS.filter(({ optional }) => !optional).map(({ id }) => id);
@@ -24,7 +25,19 @@ const TickyWorkspace = (() => {
     "module-selection", "notification-channels", "company-branding",
     "approval-routing", "approval-deadline", "approval-escalation",
     "organization-company", "organization-site", "organization-department",
+    "connected-app-add", "connected-app-edit", "connected-app-retire",
   ];
+  const connectedProviders = { microsoft: "Microsoft 365", sap: "SAP", other: "Other" };
+  const connectedAudiences = { all: "All company users", hr: "HR operators", reviewer: "Reviewers", employee: "Employees" };
+  function connectedUrl(input) {
+    if (typeof input !== "string" || input.length > 2048 || !/^https:\/\//i.test(input.trim()) || /[\p{Cc}\\]/u.test(input)) return null;
+    try {
+      const url = new URL(input.trim());
+      return url.protocol === "https:" && url.hostname && !url.username && !url.password ? url.href : null;
+    } catch {
+      return null;
+    }
+  }
   function normalizeBranding({ displayName, theme }) {
     if (typeof displayName !== "string" || typeof theme !== "string" || !Object.hasOwn(themes, theme)) return null;
     const name = displayName.trim().normalize("NFC");
@@ -128,6 +141,6 @@ const TickyWorkspace = (() => {
 
   return { ids, defaultIds, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
     isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, withApprovalDeadline,
-    configurationActions, auditCsv, catalogue, project, inbox };
+    configurationActions, connectedProviders, connectedAudiences, connectedUrl, auditCsv, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

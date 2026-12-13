@@ -58,7 +58,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
-      "015-workplace-notices", "016-meeting-rooms"]);
+      "015-workplace-notices", "016-meeting-rooms", "017-connected-apps"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -990,4 +990,50 @@ test("meeting rooms prevent overlap and keep other members' booking titles priva
   const other = (await list("e")).body.companies[0].bookings.find(({ startsAt }) => startsAt === "2099-05-10T05:00:00.000Z");
   assert.equal((await action("e", replacement.body.revision, "room-cancel", { company, id: other.id })).status, 403);
   assert.equal((await list("b")).body.companies[0].bookings.length, 0);
+});
+
+test("connected app links require HTTPS and respect company and audience permissions", async () => {
+  const tenant = "link-alpha";
+  const db = await database();
+  const group = { ...alpha, id: tenant, subjects: [
+    ...alpha.subjects, subject("settings", "Sample settings", grants("module-admin", "shared")),
+  ] };
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("link-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("f"))]: claims(tenant, "settings", "module-admin"),
+  });
+  await provision(db, { tenants: [group, { ...beta, id: "link-beta", entities: [{ ...beta.entities[0], modules: ["links"] }] }] });
+  const list = (account, entityId) => request(account, { action: "list-connected-apps", values: { entityId } });
+  assert.equal((await list("a")).status, 403);
+  const initial = (await request("f")).body;
+  const values = { entityId: "shared", name: "Sample Microsoft portal", provider: "microsoft", audience: "reviewer",
+    url: "https://Example.test/path?view=home" };
+  assert.equal((await action("f", initial.revision, "connected-app-add", values)).status, 403);
+  const enabled = await action("f", initial.revision, "set-modules", { entityId: "shared", modules: ["links", "audit"] });
+  assert.equal(enabled.status, 200);
+  for (const url of ["javascript:alert(1)", "http://example.test", "https://user:secret@example.test", "https:\\example.test"]) {
+    assert.equal((await action("f", enabled.body.revision, "connected-app-add", { ...values, url })).status, 400);
+  }
+  assert.equal((await action("f", enabled.body.revision, "connected-app-add", { ...values, entityId: "retail" })).status, 403);
+  assert.equal((await action("a", enabled.body.revision, "connected-app-add", values)).status, 403);
+  const added = await action("f", enabled.body.revision, "connected-app-add", values);
+  assert.equal(added.status, 200);
+  assert.deepEqual((await list("a")).body.companies[0].entries, []);
+  assert.deepEqual((await list("b")).body.companies[0].entries, []);
+  const [link] = (await list("c")).body.companies[0].entries;
+  assert.equal(link.url, "https://example.test/path?view=home");
+  assert.equal((await action("f", added.body.revision, "connected-app-add", values)).status, 409);
+  const edited = await action("f", added.body.revision, "connected-app-edit", { ...values, id: link.id, audience: "all" });
+  assert.equal(edited.status, 200);
+  assert.equal((await list("a")).body.companies[0].entries[0].id, link.id);
+  assert.equal((await action("f", added.body.revision, "connected-app-retire", { ...values, id: link.id })).status, 409);
+  const retired = await action("f", edited.body.revision, "connected-app-retire", { ...values, id: link.id });
+  assert.equal(retired.status, 200);
+  assert.ok((await list("f")).body.companies[0].entries[0].retiredAt);
+  assert.deepEqual((await list("c")).body.companies[0].entries, []);
+  const audit = (await request("f", { action: "list-audit", values: { category: "configuration" } })).body.entries;
+  assert.deepEqual(audit.map(({ action }) => action).filter((name) => name.startsWith("connected-app")).sort(),
+    ["connected-app-add", "connected-app-edit", "connected-app-retire"]);
 });

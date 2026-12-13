@@ -143,6 +143,10 @@ const demoNotices = [{
 }];
 const demoRooms = [{ id: "sample-room", company: "Delta Foods", site: "Gazipur", name: "Training room", capacity: 12 }];
 const demoRoomBookings = [];
+const demoConnectedApps = [{
+  id: "sample-office", company: "Delta Foods", name: "Microsoft 365 portal", provider: "microsoft",
+  audience: "all", url: "https://www.microsoft365.com/", retiredAt: null,
+}];
 let roomDay = today;
 const companyRoleNames = { "module-admin": "Module administrator", hr: "HR operator", reviewer: "Reviewer", employee: "Employee self-service" };
 let accessQuery = "";
@@ -1135,6 +1139,75 @@ function meetingRooms(tools) {
   load();
 }
 
+function connectedAppsBoard() {
+  const manage = ["demo", "module-admin"].includes(user.role);
+  const results = el("div");
+  view.append(results);
+
+  const change = async (action, values) => {
+    if (token) return save(action, values);
+    const link = demoConnectedApps.find(({ id }) => id === values.id);
+    if (action === "connected-app-retire") {
+      link.retiredAt = new Date().toISOString();
+      return;
+    }
+    const url = TickyWorkspace.connectedUrl(values.url);
+    const name = values.name.trim();
+    if (!url || !name || name.length > 120) throw Error("Enter a name and an HTTPS link without a username or password.");
+    if (demoConnectedApps.some((entry) => entry.company === values.company && entry.id !== values.id &&
+        !entry.retiredAt && entry.name === name)) throw Error("A connected app with that name is already active.");
+    const row = { name, url, provider: values.provider, audience: values.audience };
+    if (link) Object.assign(link, row);
+    else demoConnectedApps.push({ ...row, id: crypto.randomUUID(), company: values.company, retiredAt: null });
+  };
+
+  const edit = (id, companyName, entry) => modal(entry ? "Edit connected app" : "Add connected app", [
+    ["name", "Name", "text", entry?.name], ["url", "HTTPS link", "url", entry?.url],
+    ["provider", "Provider", Object.entries(TickyWorkspace.connectedProviders), entry?.provider],
+    ["audience", "Audience", Object.entries(TickyWorkspace.connectedAudiences), entry?.audience],
+  ], (values) => change(entry ? "connected-app-edit" : "connected-app-add",
+    { ...values, entityId: id, company: companyName, ...(entry ? { id: entry.id } : {}) }));
+
+  function renderCompany({ id, company: companyName, enabled, entries }) {
+    return el("article",
+      box("line", el("h2", companyName), manage && enabled ? btn("Add connected app", () => edit(id, companyName)) : null),
+      !enabled ? el("p", "Enable Connected apps in Module settings.") : null,
+      entries.length ? entries.map((entry) => {
+        const url = !entry.retiredAt && enabled ? TickyWorkspace.connectedUrl(entry.url) : null;
+        const label = url ? el("a", entry.name) : el("strong", entry.name);
+        if (url) {
+          label.href = url;
+          label.target = "_blank";
+          label.rel = "noopener noreferrer";
+        }
+        const subtitle = [TickyWorkspace.connectedProviders[entry.provider], ...(url ? [new URL(url).hostname] : []),
+          ...(manage ? [TickyWorkspace.connectedAudiences[entry.audience]] : [])].join(" · ");
+        return box("room-card", box("line", el("h3", label), entry.retiredAt ? el("em", "Retired") : null), el("p", subtitle),
+          manage && enabled && !entry.retiredAt ? box("actions",
+            btn("Edit link", () => edit(id, companyName, entry)),
+            btn("Retire link", () => modal("Retire link", [],
+              () => change("connected-app-retire", { entityId: id, company: companyName, id: entry.id }), entry.name))) : null);
+      }) : el("p", "No links for this company."));
+  }
+
+  async function load() {
+    results.replaceChildren(el("p", "Loading connected apps…"));
+    try {
+      const entityId = company ? user.entities?.find(({ name }) => name === company)?.id : undefined;
+      const { companies: links } = token
+        ? await privateRequest(token, { action: "list-connected-apps", values: { entityId } })
+        : { companies: companies().map((companyName) => ({
+          company: companyName, enabled: enabled("links", companyName),
+          entries: demoConnectedApps.filter((entry) => entry.company === companyName),
+        })) };
+      if (results.isConnected) results.replaceChildren(...links.map(renderCompany));
+    } catch (error) {
+      if (results.isConnected) results.replaceChildren(el("p", error.message));
+    }
+  }
+  load();
+}
+
 function render() {
   const tenantAdmin = user.role === "tenant-admin";
   const admin = tenantAdmin || user.role === "module-admin";
@@ -1156,7 +1229,7 @@ function render() {
   const fullCompanyView = !admin && allCompanies.filter((name) => !company || name === company)
     .every((name) => TickyWorkspace.defaultIds.every((id) => enabled(id, name)));
   const navigation = tenantAdmin ? { ADMINISTRATION: ["Organization", "People & access"] }
-    : admin ? { ADMINISTRATION: ["Module settings", "Approval routing", "Delivery monitor", "Audit history"] }
+    : admin ? { ADMINISTRATION: ["Module settings", "Approval routing", "Delivery monitor", "Audit history", "Connected apps"] }
     : scopedApps
     ? {
         WORKSPACE: ["Apps", "Inbox", ...(user.role === "employee" ? ["Self-service"] : []), ...(demoSettings ? ["Module settings"] : [])],
@@ -1170,7 +1243,7 @@ function render() {
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
   if (demoSettings) {
-    for (const app of apps.filter(({ id }) => ["notices", "rooms"].includes(id))) {
+    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links"].includes(id))) {
       if (!Object.values(navigation).flat().includes(app.pages[0])) navigation.WORKSPACE.push(app.pages[0]);
     }
   }
@@ -1268,6 +1341,8 @@ function render() {
     noticeBoard(tools);
   } else if (page === "Meeting rooms") {
     meetingRooms(tools);
+  } else if (page === "Connected apps") {
+    connectedAppsBoard();
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");

@@ -24,3 +24,4 @@
 - [Role-scoped workspace search](docs/p1/workspace-search.md)
 - [Workplace notices](docs/p2/notices.md)
 - [Meeting room availability and booking](docs/p2/meeting-rooms.md)
+- [Connected app shortcuts](docs/p2/connected-apps.md)

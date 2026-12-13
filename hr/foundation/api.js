@@ -17,11 +17,12 @@ const accessKeys = require("./access-keys");
 const workspaceSearch = require("./workspace-search");
 const notices = require("./notices");
 const meetingRooms = require("./meeting-rooms");
+const connectedApps = require("./connected-apps");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
 const adminActions = ["set-modules", "set-notification-policy", "set-branding", "set-approval-routes", "set-approval-deadlines",
-  "set-approval-escalation"];
+  "set-approval-escalation", ...connectedApps.actions];
 
 async function access(tx, claims, kind, action) {
   const { tenantId, subjectId, role } = claims;
@@ -125,7 +126,7 @@ async function manageSettings(tx, claims, context, body) {
         });
         entity.revision = revision;
       }
-    } else {
+    } else if (body.action === "set-approval-escalation") {
       const reviewer = body.values.reviewerId;
       const revision = await escalation.update(tx, tenantId, entity, reviewer);
       if (revision !== null) {
@@ -133,6 +134,14 @@ async function manageSettings(tx, claims, context, body) {
           id: crypto.randomUUID(), actor: actor.name, action: "approval-escalation", record: entity.id, at: new Date().toISOString(),
         });
         Object.assign(entity, { escalationReviewer: reviewer, revision });
+      }
+    } else {
+      const changed = await connectedApps.change(tx, claims, entity, body.action, body.values);
+      if (changed) {
+        await recordAudit(tx, claims, entity, {
+          id: crypto.randomUUID(), actor: actor.name, action: body.action, record: changed.id, at: new Date().toISOString(),
+        });
+        entity.revision = changed.revision;
       }
     }
   }
@@ -349,6 +358,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
         (workspace) => scopedData(claims, context, workspace));
       if (body.action === "list-notices") return notices.list(tx, claims, context.workspaces, body.values);
       if (body.action === "list-rooms") return meetingRooms.list(tx, claims, context.workspaces, body.values);
+      if (body.action === "list-connected-apps") return connectedApps.list(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);
       return read(tx, claims, context);
