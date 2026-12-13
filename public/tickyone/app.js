@@ -129,6 +129,7 @@ const demoApprovalRoutes = new Map();
 const demoFinalRoutes = new Map();
 const demoApprovalHours = new Map();
 const demoEscalation = new Map();
+const demoConfigurationEvents = [];
 const demoHoursFor = (name) => demoApprovalHours.get(name) || { leave: 24 };
 const deadlineFormat = new Intl.DateTimeFormat("en-GB", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Dhaka",
@@ -186,7 +187,7 @@ function canReview(module, record) {
 const approvalStage = (module, record) => record.status === "Pending" &&
   (user.role === "demo" && module ? demoReviewStep(module, record).stage : record.approvalStage);
 const canWrite = () => ["hr", "demo"].includes(user.role);
-async function request(secret, body) {
+async function privateRequest(secret, body) {
   const res = await fetch("/api/tickyone", {
     method: "POST",
     headers: {
@@ -195,10 +196,21 @@ async function request(secret, body) {
     },
     body: JSON.stringify(body),
   });
-  const result = await res.json();
-  if (!res.ok) throw Error(result.error);
+  const result = await res.json().catch(() => ({}));
+  if (!res.ok) throw Error(result.error || "The private workspace is unavailable.");
+  return result;
+}
+async function request(secret, body) {
+  const result = await privateRequest(secret, body);
   ({ data: db, user, revision, workspace } = result);
   token = secret;
+}
+
+function logDemoConfiguration(company, action, beforeModules, afterModules) {
+  demoConfigurationEvents.unshift({
+    id: crypto.randomUUID(), company, actor: demo.name, action, at: new Date().toISOString(), record: company,
+    beforeModules, afterModules,
+  });
 }
 async function save(action, values) {
   if (action === "inbox-read" && !workspace) sandboxRead.add(values.id);
@@ -432,6 +444,7 @@ function moduleSettings() {
         if (token) await save("set-modules", { entityId: id, modules: selected });
         else if (selected.length !== modules.length || selected.some((id) => !modules.includes(id))) {
           demoModules.set(name, { modules: selected, latestChange: { actor: demo.name, at: new Date().toISOString() } });
+          logDemoConfiguration(name, "module-selection", modules, selected);
         }
       },
       "Clearing a checkbox hides the app and preserves its records.",
@@ -439,7 +452,10 @@ function moduleSettings() {
     const channels = btn("Edit notification channels", () => editChannels(
       "Notification channels for " + name, channelIds, notificationChannels, async (selected) => {
         if (token) await save("set-notification-policy", { entityId: id, channels: selected });
-        else demoChannels.set(name, selected);
+        else if (selected.some((channel) => !notificationChannels.includes(channel)) || selected.length !== notificationChannels.length) {
+          demoChannels.set(name, selected);
+          logDemoConfiguration(name, "notification-channels");
+        }
       },
       "Members choose whether to queue decision alerts. Delivery is simulated in this build.",
     ));
@@ -453,7 +469,10 @@ function moduleSettings() {
         const desired = TickyWorkspace.normalizeBranding(fields);
         if (!desired) throw Error("Choose a theme and use up to 60 characters on one line.");
         if (token) await save("set-branding", { entityId: id, ...desired });
-        else demoBranding.set(name, desired);
+        else if (desired.displayName !== branding.displayName || desired.theme !== branding.theme) {
+          demoBranding.set(name, desired);
+          logDemoConfiguration(name, "company-branding");
+        }
         company = name;
       },
       "Leave the display name blank to use the company name.",
@@ -506,6 +525,8 @@ function approvalSettings() {
         else {
           demoApprovalRoutes.set(name, routes);
           demoFinalRoutes.set(name, finalRoutes);
+          if (workflows.some(([module]) => routes[module] !== (approvalRoutes[module] || "") ||
+            finalRoutes[module] !== (finalApprovalRoutes[module] || ""))) logDemoConfiguration(name, "approval-routing");
         }
       },
       "Routing applies to pending and future requests.",
@@ -518,7 +539,10 @@ function approvalSettings() {
           throw Error("Use whole hours from 0 to 720 for each workflow.");
         }
         if (token) await save("set-approval-deadlines", { entityId: id, hours });
-        else demoApprovalHours.set(name, hours);
+        else if (workflows.some(([module]) => hours[module] !== (approvalHours[module] || 0))) {
+          demoApprovalHours.set(name, hours);
+          logDemoConfiguration(name, "approval-deadline");
+        }
       },
       "Hours are counted separately for each review stage. Enter 0 to turn a deadline off.",
     ));
@@ -527,7 +551,10 @@ function approvalSettings() {
       [["reviewerId", "Escalation reviewer", options("Off", escalationReviewer), escalationReviewer, true]],
       async ({ reviewerId }) => {
         if (token) await save("set-approval-escalation", { entityId: id, reviewerId });
-        else demoEscalation.set(name, reviewerId);
+        else if (reviewerId !== escalationReviewer) {
+          demoEscalation.set(name, reviewerId);
+          logDemoConfiguration(name, "approval-escalation");
+        }
       },
       "This reviewer sees overdue assigned requests in their Inbox. The assigned reviewer still decides.",
     ));
@@ -603,6 +630,86 @@ function deliveryMonitor() {
   }
 }
 
+function sandboxAudit({ from, through, category, cursor }) {
+  const records = [...db.events, ...demoConfigurationEvents].filter((entry) => {
+    if ((company && entry.company !== company) || !enabled("audit", entry.company)) return false;
+    const isConfiguration = TickyWorkspace.configurationActions.includes(entry.action);
+    if (category === "configuration" && !isConfiguration || category === "activity" && isConfiguration) return false;
+    const date = new Date(Date.parse(entry.at) + 6 * 3600000).toISOString().slice(0, 10);
+    return (!from || date >= from) && (!through || date <= through);
+  }).sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+  const offset = cursor ?? 0;
+  return { entries: records.slice(offset, offset + 40), next: records.length > offset + 40 ? offset + 40 : null };
+}
+
+function downloadAudit(entries) {
+  const url = URL.createObjectURL(new Blob([TickyWorkspace.auditCsv(entries)], { type: "text/csv;charset=utf-8" }));
+  const link = el("a");
+  link.href = url;
+  link.download = "tickyone-audit.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function auditBrowser() {
+  const admin = user.role === "module-admin";
+  const form = el("form");
+  form.className = "audit-filters";
+  const dates = [["from", "From (Dhaka)"], ["through", "Through (Dhaka)"]].map(([name, label]) => {
+    const field = el("input");
+    field.name = name;
+    field.type = "date";
+    return el("label", label, field);
+  });
+  const category = select([["all", "All events"], ["configuration", "Configuration"], ["activity", "Operational activity"]]);
+  category.name = "category";
+  form.append(...dates, admin ? "" : el("label", "Event type", category), el("button", "Apply filters"));
+  const results = el("div");
+  view.append(form, results);
+  const fields = () => ({
+    ...Object.fromEntries(new FormData(form)),
+    category: admin ? "configuration" : category.value,
+    entityId: workspace && company ? user.entities.find(({ name }) => name === company)?.id : undefined,
+  });
+  let requestId = 0;
+  async function load(filters, cursors) {
+    const id = ++requestId;
+    const loading = el("p", "Loading audit history…");
+    loading.setAttribute("role", "status");
+    results.replaceChildren(loading);
+    try {
+      if (filters.from && filters.through && filters.from > filters.through) throw Error("Choose an end date on or after the start date.");
+      const values = { ...filters, cursor: cursors.at(-1) };
+      const { entries, next } = token
+        ? await privateRequest(token, { action: "list-audit", values }) : sandboxAudit(values);
+      if (id !== requestId || !results.isConnected) return;
+      const rows = entries.map((entry) => [
+        deadlineFormat.format(new Date(entry.at)), entry.company,
+        entry.subjectId ? entry.actor + " · " + entry.subjectId : entry.actor,
+        entry.action, entry.record,
+        entry.beforeModules ? entry.beforeModules.join(", ") + " → " + entry.afterModules.join(", ") : "",
+      ]);
+      results.replaceChildren(
+        table("Events", ["Time (Dhaka)", "Company", "Actor", "Action", "Record", "Module changes"], rows),
+        box("actions",
+          cursors.length > 1 ? btn("Previous page", () => load(filters, cursors.slice(0, -1))) : null,
+          next !== null ? btn("Next page", () => load(filters, [...cursors, next])) : null,
+          entries.length ? btn("Download page CSV", () => downloadAudit(entries)) : null),
+      );
+    } catch (error) {
+      if (id !== requestId || !results.isConnected) return;
+      const status = el("p", error.message);
+      status.setAttribute("role", "alert");
+      results.replaceChildren(status);
+    }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    load(fields(), [null]);
+  };
+  load(fields(), [null]);
+}
+
 function render() {
   const admin = user.role === "module-admin";
   const demoSettings = user.role === "demo";
@@ -622,7 +729,7 @@ function render() {
     .filter(({ id }) => !scopedApps || companiesInView.some((name) => enabled(id, name)));
   const fullCompanyView = allCompanies.filter((name) => !company || name === company)
     .every((name) => TickyWorkspace.ids.every((id) => enabled(id, name)));
-  const navigation = admin ? { ADMINISTRATION: ["Module settings", "Approval routing", "Delivery monitor"] }
+  const navigation = admin ? { ADMINISTRATION: ["Module settings", "Approval routing", "Delivery monitor", "Audit history"] }
     : scopedApps
     ? {
         WORKSPACE: ["Apps", "Inbox", ...(user.role === "employee" ? ["Self-service"] : []), ...(demoSettings ? ["Module settings"] : [])],
@@ -634,6 +741,9 @@ function render() {
       : { WORKSPACE: ["Apps", "Inbox", ...(demoSettings ? ["Module settings"] : [])], ...groups };
   if (canSetNotifications) navigation.WORKSPACE.push("Notifications");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor");
+  if (demoSettings || (workspace && ["hr", "reviewer"].includes(user.role) && apps.some(({ id }) => id === "audit"))) {
+    navigation.CONTROL = [...(navigation.CONTROL || []), "Audit history"];
+  }
   if (!Object.values(navigation).flat().includes(page)) page = admin ? "Module settings" : "Apps";
   const nav = $("nav");
   nav.replaceChildren();
@@ -738,6 +848,8 @@ function render() {
     notificationPreferences();
   } else if (page === "Delivery monitor") {
     deliveryMonitor();
+  } else if (page === "Audit history") {
+    auditBrowser();
   } else if (page === "Apps") {
     view.append(apps.length ? box("app-grid", apps.map(({ name, pages }) => {
       const links = pages.map((destination) => btn(destination, () => go(destination)));

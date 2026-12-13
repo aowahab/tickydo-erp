@@ -171,6 +171,16 @@ article > p + .actions {
   color: #9c2525;
   font-weight: 650;
 }
+.audit-filters {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.audit-filters label {
+  margin: 0;
+}
 progress {
   accent-color: #16806d;
   width: 100%;

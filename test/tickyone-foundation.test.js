@@ -7,6 +7,7 @@ const handle = require("../hr/service");
 const { database } = require("../hr/foundation/store");
 const { provision } = require("../hr/foundation/provision");
 const { queueEscalations, simulate, runCycle, recentRuns } = require("../hr/foundation/notifications");
+const { auditCsv } = require("../public/tickyone/workspace");
 
 const key = (character) => "Bearer " + character.repeat(64);
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -606,4 +607,69 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   assert.equal(off.body.user.entities[0].escalationReviewer, "");
   const reset = await policy(off.body.revision, {}, {});
   assert.deepEqual(reset.body.user.entities[0].finalApprovalRoutes, {});
+});
+
+test("audit history paginates authorized companies and CSV protects spreadsheet cells", async () => {
+  const tenant = "audit-group";
+  const db = await database();
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("audit-separate", "operator", "hr"),
+    [digest(key("e"))]: claims(tenant, "employee", "employee"),
+    [digest(key("f"))]: claims(tenant, "settings", "module-admin"),
+  });
+  await provision(db, { tenants: [
+    { ...alpha, id: tenant, subjects: [
+      subject("operator", "Sample operator", grants("hr", "shared", "retail")),
+      subject("settings", "Sample admin", grants("module-admin", "shared")),
+    ] },
+    { ...beta, id: "audit-separate" },
+  ] });
+  const hired = await action("a", { shared: 0 }, "staff", employee("Shared Company", "Fictional audit employee"));
+  await provision(db, { tenants: [{ id: tenant, name: alpha.name, entities: [],
+    subjects: [subject("employee", "Fictional employee", [{ role: "employee", entityId: "shared", employeeId: hired.body.data.staff[0].id }])] }] });
+  const configured = await action("f", hired.body.revision, "set-modules", { entityId: "shared", modules: ["people", "audit"] });
+  assert.equal(configured.status, 200);
+  const happenedAt = "2026-12-02T18:00:00.000Z";
+  await db.tx(async (tx) => {
+    for (let number = 0; number < 81; number++) {
+      const entityId = number < 41 ? "shared" : number < 75 ? "retail" : "hidden";
+      const id = "00000000-0000-4000-8000-" + number.toString().padStart(12, "0");
+      await tx.run(`INSERT INTO tickyone_audit
+        (tenant_id,entity_id,id,subject_id,actor,action,record_id,at) VALUES (?,?,?,?,?,?,?,?)`,
+      [tenant, entityId, id, "operator", "Sample actor", "approve", "Fictional record", happenedAt]);
+    }
+  });
+
+  const list = (account, filters) => request(account, { action: "list-audit", values: filters });
+  const dates = { from: "2026-12-03", through: "2026-12-03" };
+  assert.equal((await list("e", dates)).status, 403);
+  assert.equal((await list("a", { ...dates, entityId: "hidden" })).status, 403);
+  assert.equal((await list("f", { category: "activity" })).status, 403);
+  assert.equal((await list("a", { from: "2026-02-30" })).status, 400);
+  assert.equal((await list("a", { from: "2026-12-03", through: "2026-12-02" })).status, 400);
+  assert.equal((await list("a", { cursor: { id: "x", at: happenedAt, entityId: "shared" } })).status, 400);
+  const [{ body: first }, { body: administrator }, { body: otherTenant }] = await Promise.all([
+    list("a", { ...dates, category: "activity" }), list("f"), list("b", dates),
+  ]);
+  assert.equal(first.entries.length, 40);
+  assert.ok(first.next);
+  const { body: rest } = await list("a", { ...dates, category: "activity", cursor: first.next });
+  assert.equal(rest.entries.length, 35);
+  assert.equal(rest.next, null);
+  const all = [...first.entries, ...rest.entries];
+  assert.equal(new Set(all.map(({ id }) => id)).size, 75);
+  assert.deepEqual([...new Set(all.map(({ entityId }) => entityId))].sort(), ["retail", "shared"]);
+  assert.deepEqual(otherTenant, { entries: [], next: null });
+  assert.equal(administrator.entries.length, 1);
+  assert.equal(administrator.entries[0].action, "module-selection");
+  assert.deepEqual(administrator.entries[0].afterModules, ["people", "audit"]);
+  assert.equal((await list("a", { ...dates, category: "activity", through: "2026-12-04", from: "2026-12-04" })).body.entries.length, 0);
+  const off = await action("f", configured.body.revision, "set-modules", { entityId: "shared", modules: ["people"] });
+  assert.equal(off.status, 200);
+  assert.equal((await list("a", { entityId: "shared" })).status, 403);
+  assert.equal((await list("f", { entityId: "shared" })).body.entries.length, 2);
+  const csv = auditCsv([{ at: happenedAt, actor: " =1+1", company: 'Sample, "quoted"', record: "\t123" }]);
+  assert.match(csv, /"Sample, ""quoted""","' =1\+1"/);
+  assert.match(csv, /"'\t123"/);
 });

@@ -15,11 +15,27 @@ const TickyWorkspace = (() => {
   const moduleForData = (key) => APPS.find(({ data }) => data.includes(key))?.id;
   const channels = { email: "Email", sms: "SMS" };
   const themes = { standard: "TickyOne teal", navy: "Navy", forest: "Forest green", plum: "Plum" };
+  const configurationActions = [
+    "module-selection", "notification-channels", "company-branding",
+    "approval-routing", "approval-deadline", "approval-escalation",
+  ];
   function normalizeBranding({ displayName, theme }) {
     if (typeof displayName !== "string" || typeof theme !== "string" || !Object.hasOwn(themes, theme)) return null;
     const name = displayName.trim().normalize("NFC");
     if ([...name].length > 60 || /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(displayName)) return null;
     return { displayName: name, theme };
+  }
+  function auditCsv(entries) {
+    const cells = [
+      ["Time (UTC)", "Company", "Actor", "Subject ID", "Action", "Record ID", "Previous modules", "Selected modules"],
+      ...entries.map(({ at, company, actor, subjectId, action, record, beforeModules, afterModules }) =>
+        [at, company, actor, subjectId, action, record, beforeModules?.join(", "), afterModules?.join(", ")]),
+    ];
+    return "\ufeff" + cells.map((row) => row.map((value) => {
+      const raw = String(value ?? "");
+      const safe = /^[\s\uFEFF]*[=+@-]/u.test(raw) || /^[\t\r\n]/.test(raw) ? "'" + raw : raw;
+      return '"' + safe.replaceAll('"', '""') + '"';
+    }).join(",")).join("\r\n") + "\r\n";
   }
   const noticeId = (list, record) => [list, record.id, record.status].join(":");
   function catalogue(role, enabled) {
@@ -105,6 +121,7 @@ const TickyWorkspace = (() => {
   }
 
   return { ids, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
-    isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, withApprovalDeadline, catalogue, project, inbox };
+    isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, withApprovalDeadline,
+    configurationActions, auditCsv, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

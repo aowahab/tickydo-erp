@@ -11,6 +11,7 @@ const branding = require("./branding");
 const routing = require("./approval-routing");
 const deadlines = require("./approval-deadlines");
 const escalation = require("./approval-escalation");
+const auditHistory = require("./audit-history");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -337,6 +338,7 @@ async function handle({ method, headers = {}, body = {} }) {
     const db = await database();
     const result = await db.tx(async (tx) => {
       const context = await access(tx, claims, db.kind, body.action);
+      if (body.action === "list-audit") return auditHistory.list(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);
       return read(tx, claims, context);
