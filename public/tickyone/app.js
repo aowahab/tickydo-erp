@@ -141,6 +141,9 @@ const demoNotices = [{
   body: "The next safety briefing is in the training room. Please bring your employee badge.",
   status: "published", createdAt: new Date().toISOString(), publishedAt: new Date().toISOString(), endsOn: null,
 }];
+const demoRooms = [{ id: "sample-room", company: "Delta Foods", site: "Gazipur", name: "Training room", capacity: 12 }];
+const demoRoomBookings = [];
+let roomDay = today;
 const companyRoleNames = { "module-admin": "Module administrator", hr: "HR operator", reviewer: "Reviewer", employee: "Employee self-service" };
 let accessQuery = "";
 let issuedPreview = null;
@@ -1040,6 +1043,98 @@ function noticeBoard(tools) {
   load([null]);
 }
 
+function meetingRooms(tools) {
+  const results = el("div");
+  view.append(results);
+  const day = el("input");
+  day.type = "date";
+  day.value = roomDay;
+  day.onchange = () => {
+    if (!TickyRoomTime.dayWindow(day.value)) return;
+    roomDay = day.value;
+    render();
+  };
+  tools.append(el("label", "Schedule date (Dhaka)", day));
+  const canBook = ["hr", "employee", "demo"].includes(user.role);
+  const canCreate = ["hr", "demo"].includes(user.role);
+
+  async function change(action, values) {
+    if (token) return save(action, values);
+    if (action === "room-create") {
+      const name = values.name.trim();
+      const site = sandboxSites(values.company).find(({ id }) => id === values.siteId);
+      if (!name || !site || !Number.isSafeInteger(values.capacity) || values.capacity <= 0) throw Error("Enter a room name, site, and positive capacity.");
+      if (demoRooms.some((room) => room.company === values.company && room.site === site.name && room.name === name)) {
+        throw Error("A room with that name already exists at this site.");
+      }
+      demoRooms.push({ id: crypto.randomUUID(), name, company: values.company, capacity: values.capacity, site: site.name });
+    } else if (action === "room-book") {
+      const window = TickyRoomTime.bookingWindow(values.starts, values.ends);
+      if (!window || !values.title.trim()) throw Error("Enter a title, a future start, and a later end.");
+      if (demoRoomBookings.some((booking) => booking.roomId === values.roomId && !booking.cancelled &&
+          booking.startsAt < window.endsAt && booking.endsAt > window.startsAt)) {
+        throw Error("This room is already booked during that time.");
+      }
+      demoRoomBookings.push({ ...window, id: crypto.randomUUID(), roomId: values.roomId, company: values.company,
+        title: values.title.trim(), organizer: demo.name, cancelled: false });
+    } else {
+      demoRoomBookings.find(({ id }) => id === values.id).cancelled = true;
+    }
+  }
+
+  function reserve(companyName, room) {
+    const upcoming = Math.ceil((Date.now() + 60000) / 900000) * 900000;
+    const start = roomDay === today ? TickyRoomTime.localInput(upcoming) : roomDay + "T10:00";
+    const end = roomDay === today ? TickyRoomTime.localInput(upcoming + 3600000) : roomDay + "T11:00";
+    modal("Book " + room.name, [
+      ["title", "Meeting title"], ["starts", "Start (Dhaka)", "datetime-local", start],
+      ["ends", "End (Dhaka)", "datetime-local", end],
+    ], (values) => change("room-book", { ...values, company: companyName, roomId: room.id }));
+  }
+
+  function roomCard(companyName, room, bookings) {
+    const items = bookings.filter(({ roomId }) => roomId === room.id).map((booking) => {
+      const time = deadlineFormat.format(new Date(booking.startsAt)) + " – " + deadlineFormat.format(new Date(booking.endsAt));
+      const label = booking.title ? booking.title + " · " + booking.organizer : "Reserved";
+      const cancel = booking.canCancel ? btn("Cancel booking", () => modal("Cancel booking", [],
+        () => change("room-cancel", { id: booking.id, company: companyName }), booking.title)) : null;
+      return el("li", box("line", el("span", time + " · " + label + (booking.cancelled ? " · Cancelled" : "")), cancel));
+    });
+    return box("room-card", box("line", el("h3", room.name), canBook ? btn("Book room", () => reserve(companyName, room)) : null),
+      el("p", room.site + " · " + room.capacity + " seats"), items.length ? el("ul", items) : null);
+  }
+
+  function companySchedule({ id, company: companyName, rooms, bookings }) {
+    const sites = workspace ? user.entities.find((entity) => entity.id === id)?.sites || [] : sandboxSites(companyName);
+    const add = canCreate && sites.length ? btn("Add room", () => modal("Add room", [
+      ["name", "Room name"], ["siteId", "Site", sites.map((site) => [site.id, site.name])], ["capacity", "Seats", "number"],
+    ], (values) => change("room-create", { ...values, company: companyName }))) : null;
+    return el("article", box("line", el("h2", companyName), add),
+      rooms.length ? rooms.map((room) => roomCard(companyName, room, bookings)) : el("p", "No meeting rooms at this company yet."));
+  }
+
+  async function load() {
+    results.replaceChildren(el("p", "Loading rooms…"));
+    try {
+      const entityId = company ? user.entities?.find(({ name }) => name === company)?.id : undefined;
+      const [start, end] = TickyRoomTime.dayWindow(roomDay);
+      const { companies: schedule } = token
+        ? await privateRequest(token, { action: "list-rooms", values: { entityId, day: roomDay } })
+        : { companies: companies().filter((name) => enabled("rooms", name)).map((companyName) => ({
+          company: companyName, rooms: demoRooms.filter((room) => room.company === companyName),
+          bookings: demoRoomBookings.filter((booking) => booking.company === companyName &&
+            booking.startsAt < end && booking.endsAt > start).map((booking) => ({
+            ...booking, canCancel: !booking.cancelled && booking.endsAt > new Date().toISOString(),
+          })),
+        })) };
+      if (results.isConnected) results.replaceChildren(...schedule.map(companySchedule));
+    } catch (error) {
+      if (results.isConnected) results.replaceChildren(el("p", error.message));
+    }
+  }
+  load();
+}
+
 function render() {
   const tenantAdmin = user.role === "tenant-admin";
   const admin = tenantAdmin || user.role === "module-admin";
@@ -1074,8 +1169,10 @@ function render() {
   if (canSetNotifications) navigation.WORKSPACE.push("Notifications");
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
-  if (demoSettings && apps.some(({ id }) => id === "notices") && !Object.values(navigation).flat().includes("Notices")) {
-    navigation.WORKSPACE.push("Notices");
+  if (demoSettings) {
+    for (const app of apps.filter(({ id }) => ["notices", "rooms"].includes(id))) {
+      if (!Object.values(navigation).flat().includes(app.pages[0])) navigation.WORKSPACE.push(app.pages[0]);
+    }
   }
   if (demoSettings || (workspace && ["hr", "reviewer"].includes(user.role) && apps.some(({ id }) => id === "audit"))) {
     navigation.CONTROL = [...(navigation.CONTROL || []), "Audit history"];
@@ -1169,6 +1266,8 @@ function render() {
     workspaceSearch();
   } else if (page === "Notices") {
     noticeBoard(tools);
+  } else if (page === "Meeting rooms") {
+    meetingRooms(tools);
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");

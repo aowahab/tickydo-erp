@@ -23,3 +23,4 @@
 - [P1 expiring member access keys](docs/p1/issued-access.md)
 - [Role-scoped workspace search](docs/p1/workspace-search.md)
 - [Workplace notices](docs/p2/notices.md)
+- [Meeting room availability and booking](docs/p2/meeting-rooms.md)

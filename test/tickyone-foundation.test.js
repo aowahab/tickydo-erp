@@ -58,7 +58,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
-      "015-workplace-notices"]);
+      "015-workplace-notices", "016-meeting-rooms"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -929,4 +929,65 @@ test("workplace notices publish, expire and archive within the enabled company",
   assert.equal(archived.status, 200);
   assert.equal((await list("a")).body.entries[0].status, "archived");
   assert.equal(archived.body.data.events.filter(({ action }) => action.startsWith("notice-")).length, 4);
+});
+
+test("meeting rooms prevent overlap and keep other members' booking titles private", async () => {
+  const tenant = "room-alpha";
+  const db = await database();
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules: ["people", "rooms", "audit"] }, alpha.entities[1]] };
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("room-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("e"))]: claims(tenant, "self", "employee"),
+  });
+  await provision(db, { tenants: [group, { ...beta, id: "room-beta", entities: [{ ...beta.entities[0], modules: ["rooms"] }] }] });
+  const company = "Shared Company";
+  const day = "2099-05-10";
+  const list = (account, dayValue = day) => request(account, { action: "list-rooms", values: { day: dayValue } });
+  const hr = (await request("a")).body;
+  const room = await action("a", hr.revision, "room-create", { company, name: "Training Room", siteId: "hq", capacity: 12 });
+  assert.equal(room.status, 200);
+  const [created] = (await list("a")).body.companies[0].rooms;
+  assert.deepEqual([created.name, created.site, created.capacity], ["Training Room", "Head Office", 12]);
+  assert.deepEqual((await list("b")).body.companies[0].rooms, []);
+  assert.equal((await list("a", "2099-02-30")).status, 400);
+  const hired = await action("a", room.body.revision, "staff", employee(company, "Synthetic organizer"));
+  const person = hired.body.data.staff[0];
+  await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+    subject("self", "Fictional room organizer", [{ role: "employee", entityId: "shared", employeeId: person.id }]),
+  ] }] });
+  const window = { company, roomId: created.id, title: "Private planning review", starts: day + "T10:00", ends: day + "T11:00" };
+  assert.equal((await action("e", hired.body.revision, "room-book", window)).status, 403);
+  const active = await action("a", hired.body.revision, "activate", { company, id: person.id, documents: "Fictional" });
+  assert.equal((await action("c", active.body.revision, "room-book", window)).status, 403);
+  const competing = await Promise.all([
+    action("e", active.body.revision, "room-book", window),
+    action("a", active.body.revision, "room-book", window),
+  ]);
+  assert.deepEqual(competing.map(({ status }) => status).sort(), [200, 409]);
+  const saved = competing.find(({ status }) => status === 200).body;
+  const [busy] = (await list("c")).body.companies[0].bookings;
+  assert.equal(busy.startsAt, "2099-05-10T04:00:00.000Z");
+  assert.equal(busy.title, undefined);
+  assert.equal(busy.organizer, undefined);
+  assert.equal(busy.canCancel, false);
+  assert.equal((await list("a")).body.companies[0].bookings[0].title, window.title);
+  const overlap = await action("a", saved.revision, "room-book", { ...window, starts: day + "T10:30" });
+  assert.equal(overlap.status, 409);
+  assert.match(overlap.body.error, /already booked/);
+  const adjacent = await action("a", saved.revision, "room-book", { ...window, title: "Adjacent", starts: day + "T11:00", ends: day + "T12:00" });
+  assert.equal(adjacent.status, 200);
+  assert.equal((await action("c", adjacent.body.revision, "room-cancel", { company, id: busy.id })).status, 403);
+  const cancelled = await action("a", adjacent.body.revision, "room-cancel", { company, id: busy.id });
+  assert.equal(cancelled.status, 200);
+  assert.equal((await list("c")).body.companies[0].bookings.length, 1);
+  const replacement = await action("e", cancelled.body.revision, "room-book", window);
+  assert.equal(replacement.status, 200);
+  const own = (await list("e")).body.companies[0].bookings.find(({ cancelled, title }) => !cancelled && title === window.title);
+  assert.equal(own.organizer, "Fictional room organizer");
+  assert.equal(own.canCancel, true);
+  const other = (await list("e")).body.companies[0].bookings.find(({ startsAt }) => startsAt === "2099-05-10T05:00:00.000Z");
+  assert.equal((await action("e", replacement.body.revision, "room-cancel", { company, id: other.id })).status, 403);
+  assert.equal((await list("b")).body.companies[0].bookings.length, 0);
 });

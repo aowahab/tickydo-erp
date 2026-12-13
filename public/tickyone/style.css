@@ -187,6 +187,13 @@ article > p + .actions {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.room-card {
+  border-top: 1px solid #dfe7e7;
+  padding: 12px 0;
+}
+.room-card h3 {
+  margin: 0;
+}
 textarea {
   min-height: 110px;
   resize: vertical;
