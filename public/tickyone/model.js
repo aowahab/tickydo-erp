@@ -15,6 +15,8 @@ const HR = (() => {
   function check(ok, message = "Invalid input") {
     if (!ok) throw Error(message);
   }
+  const employeeMatches = (user, record) =>
+    user.employeeId ? record.id === user.employeeId : record.code === user.code;
   function visible(db, user) {
     return Object.fromEntries(
       Object.entries(db).map(([k, rows]) => [
@@ -23,7 +25,7 @@ const HR = (() => {
           if (user.company && r.company !== user.company) return false;
           if (user.role !== "employee") return true;
           const matches = (s) =>
-            s.company === user.company && s.code === user.code;
+            s.company === user.company && employeeMatches(user, s);
           if (k === "companies") return true;
           if (k === "staff") return matches(r);
           if (!["leave", "time", "learn", "goals", "pay"].includes(k))
@@ -77,7 +79,7 @@ const HR = (() => {
       check(
         action === "leave" &&
           user.company &&
-          get("staff", v.employee).code === user.code,
+          employeeMatches(user, get("staff", v.employee)),
         "Self-service access denied",
       );
     } else
@@ -141,7 +143,8 @@ const HR = (() => {
           action === "release" ? "pay" : action === "settle" ? "exit" : "leave";
         r = get(k);
         check(
-          r.status === "Pending" && r.author !== user.name,
+          r.status === "Pending" &&
+            (user.subjectId && r.authorId ? r.authorId !== user.subjectId : r.author !== user.name),
           "Another reviewer is required",
         );
         const s = get("staff", r.employee);
@@ -156,6 +159,7 @@ const HR = (() => {
                 ? "Settled"
                 : "Approved";
         r.reviewer = user.name;
+        if (user.subjectId) r.reviewerId = user.subjectId;
       } else if (action === "complete" || action === "appraise") {
         r = get(action === "complete" ? "learn" : "goals");
         check(
@@ -168,7 +172,10 @@ const HR = (() => {
         check(s.status === "Active", "Select an active employee");
         const own = (k) => rows(k).filter((x) => x.employee === s.id);
         const add = (values) =>
-          insert(action, { employee: s.id, author: user.name, ...values });
+          insert(action, {
+            employee: s.id, author: user.name,
+            ...(user.subjectId ? { authorId: user.subjectId } : {}), ...values,
+          });
         if (action === "time" || action === "leave") {
           const start = date("start"),
             end = action === "time" ? start : date("end");

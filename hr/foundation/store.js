@@ -1,0 +1,42 @@
+"use strict";
+
+const { openSqlite, openPg } = require("../../lib/db");
+const { AppError } = require("../../lib/errors");
+
+const MIGRATIONS = [{ id: "001-organization", statements: require("./migrations/001-organization") }];
+let ready;
+
+async function migrate(db) {
+  await db.tx(async (tx) => {
+    if (db.kind === "pg") await tx.get("SELECT pg_advisory_xact_lock(7218061)");
+    await tx.run("CREATE TABLE IF NOT EXISTS tickyone_migration (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)");
+    for (const { id, statements } of MIGRATIONS) {
+      if (await tx.get("SELECT id FROM tickyone_migration WHERE id=?", [id])) continue;
+      for (const sql of statements) await tx.run(sql);
+      await tx.run("INSERT INTO tickyone_migration (id,applied_at) VALUES (?,?)", [id, new Date().toISOString()]);
+    }
+  });
+}
+
+function database() {
+  if (!ready) {
+    ready = (async () => {
+      const dsn = process.env.HR_TENANT_DSN;
+      const file = process.env.HR_TENANT_SQLITE_FILE;
+      if (!dsn && (!file || process.env.VERCEL || process.env.NODE_ENV === "production")) {
+        throw new AppError(503, "Tenant HR storage is not configured.");
+      }
+      const db = dsn ? openPg(dsn) : openSqlite(file);
+      try {
+        await migrate(db);
+        return db;
+      } catch (error) {
+        await db.close();
+        throw error;
+      }
+    })().catch((error) => { ready = null; throw error; });
+  }
+  return ready;
+}
+
+module.exports = { database };

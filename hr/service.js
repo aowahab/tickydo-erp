@@ -22,6 +22,9 @@ async function store() {
 }
 
 module.exports = async function handle({ method, headers, body }) {
+  if (Object.hasOwn(process.env, "HR_TENANT_ACCESS")) {
+    return require("./foundation/api").handle({ method, headers, body });
+  }
   const reply = (status, body) => ({
     status,
     body,

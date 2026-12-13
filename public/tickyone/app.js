@@ -150,6 +150,24 @@ async function save(action, values) {
     db = next;
   }
 }
+function connectLocationFields(form) {
+  const entity = form.elements.namedItem("company");
+  const site = form.elements.namedItem("site");
+  const department = form.elements.namedItem("department");
+  if (!user.tenant || !entity || !site || !department) return;
+  const sites = () => user.entities.find((row) => row.name === entity.value)?.sites || [];
+  const updateDepartments = () => {
+    const selected = sites().find((row) => row.name === site.value);
+    department.replaceChildren(...(selected?.departments || []).map(({ name }) => new Option(name)));
+  };
+  const updateSites = () => {
+    site.replaceChildren(...sites().map(({ name }) => new Option(name)));
+    updateDepartments();
+  };
+  site.addEventListener("change", updateDepartments);
+  entity.addEventListener("change", updateSites);
+  updateSites();
+}
 function modal(title, fields, submit, summary = "") {
   const form = el("form", el("h2", title), el("p", summary));
   const error = el("output");
@@ -164,6 +182,7 @@ function modal(title, fields, submit, summary = "") {
     input.required = true;
     form.append(el("label", label, input));
   }
+  connectLocationFields(form);
   const ok = el("button", "Confirm");
   ok.className = "primary";
   form.append(
@@ -207,9 +226,12 @@ function edit(label, action, fields = [], record = null, employee = false) {
           ],
         ]
       : [["company", "Company", companies()]];
+  const formFields = user.tenant && action === "staff"
+    ? fields.map(([name, caption, ...rest]) => ["site", "department"].includes(name) ? [name, caption, []] : [name, caption, ...rest])
+    : fields;
   modal(
     label,
-    [...extra, ...fields],
+    [...extra, ...formFields],
     (v) =>
       save(action, {
         ...v,
@@ -341,7 +363,7 @@ function render() {
     el(
       "p",
       token
-        ? user.name + " · " + user.role
+        ? [user.tenant?.name, user.name, user.role].filter(Boolean).join(" · ")
         : "Sandbox · Fictional data only · This tab",
     ),
     token
@@ -532,7 +554,7 @@ function render() {
       }),
     );
   } else if (page === "Companies") {
-    if (canWrite() && !user.company)
+    if (canWrite() && !user.company && !user.tenant)
       tools.append(
         btn(
           "+ Company",
@@ -554,7 +576,7 @@ function render() {
             company = c;
             go("Employees");
           }),
-          new Set(team.map((x) => x.site)).size,
+          user.entities?.find(({ name }) => name === c)?.sites.length ?? new Set(team.map((x) => x.site)).size,
           team.length,
           money(sum(team, "salary")),
         ];

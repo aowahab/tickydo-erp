@@ -1,0 +1,118 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
+const handle = require("../hr/service");
+const { database } = require("../hr/foundation/store");
+const { provision } = require("../hr/foundation/provision");
+
+const key = (character) => "Bearer " + character.repeat(64);
+const digest = (value) => createHash("sha256").update(value).digest("hex");
+const claims = (tenantId, subjectId, role) => ({ tenantId, subjectId, role });
+const grants = (role, ...entities) => entities.map((entityId) => ({ role, entityId }));
+const subject = (id, name, grants, enabled = true) => ({ id, name, enabled, grants });
+const entity = (id, name) => ({ id, name, sites: [{ id: "hq", name: "Head Office", departments: [{ id: "ops", name: "Operations" }] }] });
+const identity = {
+  [digest(key("a"))]: claims("alpha", "operator", "hr"),
+  [digest(key("b"))]: claims("beta", "operator", "hr"),
+  [digest(key("c"))]: claims("alpha", "review", "reviewer"),
+  [digest(key("d"))]: claims("alpha", "operator", "reviewer"),
+  [digest(key("e"))]: claims("alpha", "self", "employee"),
+};
+const alpha = {
+  id: "alpha", name: "Alpha sample group",
+  entities: [entity("shared", "Shared Company"), entity("retail", "Retail Company"), entity("hidden", "Unassigned Company")],
+  subjects: [
+    subject("operator", "Original display", [...grants("hr", "shared", "retail"), ...grants("reviewer", "shared")]),
+    subject("review", "Original display", grants("reviewer", "shared", "retail")),
+  ],
+};
+const beta = {
+  id: "beta", name: "Beta sample group", entities: [entity("shared", "Shared Company")],
+  subjects: [subject("operator", "Second tenant operator", grants("hr", "shared"))],
+};
+
+const request = (letter, body = {}) => handle({
+  method: "POST", headers: { "content-type": "application/json", authorization: key(letter) }, body,
+});
+const action = (letter, revision, type, values) => request(letter, { action: type, values, revision });
+const employee = (company, name) => ({
+  company, name, code: "SAMPLE-01", site: "Head Office", department: "Operations", unit: "Office",
+  role: "Analyst", start: "2026-01-01", salary: 50000, allowance: 15, rate: 100,
+});
+
+test("isolates tenants and company writes, binds identity by ID, and audits approvals", async () => {
+  process.env.HR_TENANT_ACCESS = JSON.stringify(identity);
+  process.env.HR_TENANT_SQLITE_FILE = ":memory:";
+  delete process.env.HR_TENANT_DSN;
+  delete process.env.VERCEL;
+
+  const db = await database();
+  await provision(db, { tenants: [alpha, beta] });
+  assert.deepEqual((await db.all("SELECT id FROM tickyone_migration")).map(({ id }) => id), ["001-organization"]);
+  assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
+  assert.equal((await request("f")).status, 403);
+  const initial = await request("a");
+  assert.equal(initial.status, 200);
+  assert.equal(initial.body.user.tenant.id, "alpha");
+  assert.deepEqual(initial.body.data.companies.map(({ company }) => company), ["Retail Company", "Shared Company"]);
+  assert.equal((await action("a", initial.body.revision, "staff", employee("Unassigned Company", "Blocked"))).status, 403);
+  assert.equal((await action("a", initial.body.revision, "company", { company: "New Company" })).status, 403);
+  assert.equal((await action("a", initial.body.revision, "staff", { ...employee("Shared Company", "Wrong scope"), site: "Other site" })).status, 400);
+
+  const [alphaShared, alphaRetail, betaShared] = await Promise.all([
+    action("a", initial.body.revision, "staff", employee("Shared Company", "Alpha employee")),
+    action("a", initial.body.revision, "staff", employee("Retail Company", "Retail employee")),
+    action("b", { shared: 0 }, "staff", employee("Shared Company", "Beta employee")),
+  ]);
+  assert.deepEqual([alphaShared.status, alphaRetail.status, betaShared.status], [200, 200, 200]);
+  const viewA = (await request("a")).body;
+  const viewB = (await request("b")).body;
+  const personA = viewA.data.staff.find(({ company }) => company === "Shared Company");
+  assert.deepEqual([personA.siteId, personA.departmentId], ["hq", "ops"]);
+  assert.equal(viewB.data.staff[0].code, personA.code);
+  assert.equal(viewB.data.staff[0].name, "Beta employee");
+  assert.equal(viewA.data.staff.some(({ name }) => name === "Beta employee"), false);
+  assert.ok(viewB.data.events.every(({ actor }) => actor === "Second tenant operator"));
+  assert.equal((await action("a", initial.body.revision, "staff", employee("Shared Company", "Stale"))).status, 409);
+  assert.equal((await action("b", viewB.revision, "activate", { company: "Shared Company", id: personA.id, documents: "Blocked" })).status, 400);
+
+  const changed = await action("a", viewA.revision, "activate", { company: "Shared Company", id: personA.id, documents: "Fictional verification" });
+  const pay = await action("a", changed.body.revision, "pay", {
+    company: "Shared Company", employee: personA.id, month: "2026-10", tax: 500, deductions: 100, benefits: 200,
+  });
+  assert.equal(pay.status, 200);
+  const draft = pay.body.data.pay[0];
+  assert.equal(draft.authorId, "operator");
+  assert.equal(draft.net, 49600);
+
+  await provision(db, { tenants: [{ ...alpha, entities: [], subjects: [
+    { ...alpha.subjects[0], name: "Renamed operator" },
+    subject("self", "Linked employee", [{ entityId: "shared", role: "employee", employeeId: personA.id }]),
+  ] }] });
+  assert.equal((await request("e")).body.data.pay.length, 0);
+  const release = { company: "Shared Company", id: draft.id };
+  assert.equal((await action("d", pay.body.revision, "release", release)).status, 400);
+  const checked = await action("c", pay.body.revision, "release", release);
+  assert.equal(checked.status, 200);
+  assert.equal(checked.body.data.pay[0].reviewerId, "review");
+  assert.equal(checked.body.data.pay[0].status, "Released");
+  const audit = checked.body.data.events.filter(({ action }) => ["pay", "release"].includes(action));
+  assert.deepEqual(audit.map(({ subjectId }) => subjectId).sort(), ["operator", "review"]);
+  assert.equal(audit.find(({ action }) => action === "pay").actor, "Original display");
+  const self = (await request("e")).body;
+  assert.deepEqual(self.data.staff.map(({ id }) => id), [personA.id]);
+  assert.equal(self.data.pay[0].id, draft.id);
+  assert.equal(self.data.events.length, 0);
+  const leave = { company: "Shared Company", employee: personA.id, start: "2026-12-01", end: "2026-12-01", reason: "Fictional request" };
+  assert.equal((await action("e", self.revision, "leave", { ...leave, employee: viewB.data.staff[0].id })).status, 400);
+  assert.equal((await action("e", self.revision, "leave", leave)).status, 200);
+
+  await assert.rejects(provision(db, { tenants: [{ ...beta, entities: [], subjects: [
+    subject("self", "Invalid cross-tenant binding", [{ entityId: "shared", role: "employee", employeeId: personA.id }]),
+  ] }] }), /existing staff ID/);
+  await provision(db, { tenants: [{ ...alpha, entities: [], subjects: [{ ...alpha.subjects[1], enabled: false }] }] });
+  assert.equal((await request("c")).status, 403);
+  assert.ok(await db.get("SELECT id FROM tickyone_audit WHERE tenant_id='alpha' AND action='release'"));
+});

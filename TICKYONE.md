@@ -5,3 +5,4 @@
 - [P0 assessment and evidence](docs/p0/assessment.md)
 - [Requirement traceability](docs/p0/matrix.md)
 - [Current pilot operating notes](docs/p0/pilot.md)
+- [P1 foundation increment and local verification](docs/p1/foundation.md)

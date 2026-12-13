@@ -1,0 +1,133 @@
+"use strict";
+
+const HR = require("../../public/tickyone/model");
+const { AppError } = require("../../lib/errors");
+const { database } = require("./store");
+const { verifyKey } = require("./policy");
+
+const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
+
+async function access(tx, claims, kind) {
+  const { tenantId, subjectId, role } = claims;
+  const lock = kind === "pg" ? " FOR SHARE" : "";
+  const tenant = await tx.get("SELECT id,name FROM tickyone_tenant WHERE id=?" + lock, [tenantId]);
+  if (!tenant) throw new AppError(403, "Access denied.");
+  const actor = await tx.get("SELECT name FROM tickyone_subject WHERE tenant_id=? AND id=? AND enabled=1", [tenantId, subjectId]);
+  if (!actor) throw new AppError(403, "Access denied.");
+  const workspaces = await tx.all(`SELECT e.id,e.name,w.revision,w.content,g.employee_id
+    FROM tickyone_grant g JOIN tickyone_entity e ON e.tenant_id=g.tenant_id AND e.id=g.entity_id
+    JOIN tickyone_company_workspace w ON w.tenant_id=e.tenant_id AND w.entity_id=e.id
+    WHERE g.tenant_id=? AND g.subject_id=? AND g.role=? ORDER BY e.name,e.id`, [tenantId, subjectId, role]);
+  if (!workspaces.length) throw new AppError(403, "Access denied.");
+  return { tenant, actor, workspaces };
+}
+
+async function locations(tx, tenantId, entity, role) {
+  if (role === "employee") return [];
+  const rows = await tx.all(`SELECT s.id,s.name,d.id AS department_id,d.name AS department
+    FROM tickyone_site s LEFT JOIN tickyone_department d ON d.tenant_id=s.tenant_id AND d.entity_id=s.entity_id AND d.site_id=s.id
+    WHERE s.tenant_id=? AND s.entity_id=? ORDER BY s.name,d.name`, [tenantId, entity]);
+  const sites = new Map();
+  for (const row of rows) {
+    if (!sites.has(row.id)) sites.set(row.id, { id: row.id, name: row.name, departments: [] });
+    if (row.department_id) sites.get(row.id).departments.push({ id: row.department_id, name: row.department });
+  }
+  return [...sites.values()];
+}
+
+const actorFor = (claims, name, workspace) => ({
+  name, role: claims.role, subjectId: claims.subjectId, company: workspace.id, employeeId: workspace.employee_id,
+});
+
+function contentFor(workspace) {
+  const db = JSON.parse(workspace.content);
+  db.companies = [{ id: workspace.id, company: workspace.id }];
+  db.events = [];
+  return db;
+}
+
+async function scopedAudit(tx, tenant, entity) {
+  return tx.all(`SELECT id,actor,subject_id AS "subjectId",action,record_id AS record,at
+    FROM tickyone_audit WHERE tenant_id=? AND entity_id=? ORDER BY at DESC,id DESC LIMIT 100`, [tenant, entity]);
+}
+
+async function read(tx, claims, context) {
+  const data = HR.empty();
+  const entities = [];
+  for (const workspace of context.workspaces) {
+    const actor = actorFor(claims, context.actor.name, workspace);
+    const scoped = HR.visible(contentFor(workspace), actor);
+    for (const [type, records] of Object.entries(scoped)) {
+      data[type].push(...records.map((record) => ({ ...record, company: workspace.name })));
+    }
+    if (claims.role !== "employee") {
+      const audit = await scopedAudit(tx, claims.tenantId, workspace.id);
+      data.events.push(...audit.map((record) => ({ ...record, company: workspace.name })));
+    }
+    entities.push({ id: workspace.id, name: workspace.name, sites: await locations(tx, claims.tenantId, workspace.id, claims.role) });
+  }
+  data.events.sort((a, b) => b.at.localeCompare(a.at));
+  const user = {
+    name: context.actor.name, role: claims.role, tenant: context.tenant, subjectId: claims.subjectId,
+    company: entities.length === 1 ? entities[0].name : null, entities,
+  };
+  return { user, revision: Object.fromEntries(context.workspaces.map(({ id, revision }) => [id, revision])), data };
+}
+
+async function write(tx, claims, context, body) {
+  if (!body.values || typeof body.values !== "object" || Array.isArray(body.values)) throw new AppError(400, "Invalid fields.");
+  if (body.action === "company") throw new AppError(403, "Company setup requires the organization administrator.");
+  const entity = context.workspaces.find(({ name }) => name === body.values.company);
+  if (!entity) throw new AppError(403, "Company access denied.");
+  if (!body.revision || !Object.hasOwn(body.revision, entity.id) || body.revision[entity.id] !== entity.revision) {
+    throw new AppError(409, "Data changed. Refresh before retrying.");
+  }
+  const snapshot = contentFor(entity);
+  const values = { ...body.values, company: entity.id };
+  let assignment;
+  if (body.action === "staff") {
+    const sites = await locations(tx, claims.tenantId, entity.id, claims.role);
+    const site = sites.find(({ name }) => name === values.site?.trim?.());
+    const department = site?.departments.find(({ name }) => name === values.department?.trim?.());
+    if (!site || !department) throw new AppError(400, "Choose a site and department configured for this company.");
+    assignment = { siteId: site.id, departmentId: department.id };
+  }
+  try {
+    HR.apply(snapshot, actorFor(claims, context.actor.name, entity), body.action, values);
+  } catch (error) {
+    throw new AppError(400, error instanceof TypeError ? "Invalid fields." : error.message);
+  }
+  const [event] = snapshot.events;
+  if (assignment) Object.assign(snapshot.staff[0], assignment);
+  snapshot.events = [];
+  const saved = await tx.get(`UPDATE tickyone_company_workspace SET content=?,revision=revision+1
+    WHERE tenant_id=? AND entity_id=? AND revision=? RETURNING revision`,
+  [JSON.stringify(snapshot), claims.tenantId, entity.id, entity.revision]);
+  if (!saved) throw new AppError(409, "Data changed. Refresh before retrying.");
+  await tx.run(`INSERT INTO tickyone_audit (tenant_id,entity_id,id,subject_id,actor,action,record_id,at)
+    VALUES (?,?,?,?,?,?,?,?)`, [claims.tenantId, entity.id, event.id, claims.subjectId, event.actor, event.action, event.record, event.at]);
+  Object.assign(entity, { revision: saved.revision, content: JSON.stringify(snapshot) });
+}
+
+async function handle({ method, headers = {}, body = {} }) {
+  if (method !== "POST") return response(405, { error: "POST required" });
+  if (!String(headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
+    return response(415, { error: "Content-Type must be application/json." });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return response(400, { error: "Invalid request." });
+  try {
+    const claims = verifyKey(headers.authorization);
+    const db = await database();
+    const result = await db.tx(async (tx) => {
+      const context = await access(tx, claims, db.kind);
+      if (body.action) await write(tx, claims, context, body);
+      return read(tx, claims, context);
+    });
+    return response(200, result);
+  } catch (error) {
+    if (error instanceof AppError) return response(error.status, { error: error.message });
+    return response(503, { error: "Tenant HR storage unavailable." });
+  }
+}
+
+module.exports = { handle };

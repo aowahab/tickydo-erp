@@ -2,7 +2,7 @@
 
 [AGENTS.md](../../AGENTS.md) governs every clause, including examples and cross-cutting rules. Each row inherits the complete corresponding section. F is unnumbered and split here by paragraph. Phase numbers identify first relevant work and later dependencies in section G. No row constitutes owner acceptance.
 
-Evidence codes point to [assessment](assessment.md). Planned means no qualifying implementation identified in tracked files and no test evidence. In progress means partial coverage only. Blocked means an external decision or source is needed for verification. The last column lists outstanding acceptance checks, all unverified. Every domain also needs the shared A and E07 checks.
+Evidence codes point to [assessment](assessment.md). Planned means no qualifying implementation identified in tracked files and no test evidence. In progress means partial coverage only. Blocked means an external decision or source is needed for verification. The last column lists outstanding acceptance checks, all unverified. Every domain also needs the shared A and E07 checks. Local P1 implementation evidence for E01, E03, E04 and E05 is recorded in [P1 foundation](../p1/foundation.md). P0 owner acceptance remains open.
 
 |ID and domain|Phase|Status|Dependencies|Code and test evidence|Outstanding check|
 |---|---|---|---|---|---|
