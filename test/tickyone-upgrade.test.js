@@ -64,6 +64,7 @@ test("upgrading an existing P1 SQLite database preserves its records, access, an
     assert.deepEqual(migrations.slice(0, baseline.length).map(({ id }) => id), baseline);
     assert.ok(migrations.slice(0, baseline.length).every(({ applied_at }) => applied_at === "2026-01-01T00:00:00.000Z"));
     assert.ok(migrations.some(({ id }) => id === "018-notice-assistant"));
+    assert.ok(migrations.some(({ id }) => id === "019-workplace-lunch"));
     const queue = await db.get("SELECT kind,status,notice_id FROM tickyone_notification_outbox WHERE tenant_id='older'");
     assert.deepEqual({ ...queue }, { kind: "decision", status: "queued", notice_id: "pay:sample:Released" });
     const response = await handle({ method: "POST", headers: { authorization, "content-type": "application/json" }, body: {} });

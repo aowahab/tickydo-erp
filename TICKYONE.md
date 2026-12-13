@@ -27,4 +27,5 @@
 - [Meeting room availability and booking](docs/p2/meeting-rooms.md)
 - [Connected app shortcuts](docs/p2/connected-apps.md)
 - [Company workplace directory](docs/p2/directory.md)
+- [Native lunch responses and daily roster](docs/p2/lunch.md)
 - [Source-grounded notice assistant](docs/p3/notice-assistant.md)

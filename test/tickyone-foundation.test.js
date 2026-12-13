@@ -59,7 +59,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
-      "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant"]);
+      "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -1151,4 +1151,66 @@ test("directory lists only active colleagues and only directory-safe fields", as
   assert.equal((await request("e")).body.data.staff.length, 1);
   await provision(db, { tenants: [{ ...group, entities: [alpha.entities[0]].map((company) => ({ ...company, modules: ["people"] })), subjects: [] }] });
   assert.equal((await directory("e")).status, 403);
+});
+
+test("native lunch separates no from unanswered and enforces the Dhaka cutoff and employee scope", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-15T04:59:00.000Z") });
+  const tenant = "lunch-alpha";
+  const db = await database();
+  const group = { ...alpha, id: tenant, subjects: [
+    ...alpha.subjects, subject("settings", "Sample settings", grants("module-admin", "shared")),
+  ] };
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("lunch-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("e"))]: claims(tenant, "self", "employee"),
+    [digest(key("f"))]: claims(tenant, "settings", "module-admin"),
+  });
+  await provision(db, { tenants: [group, { ...beta, id: "lunch-beta", entities: [{ ...beta.entities[0], modules: ["lunch"] }] }] });
+  const company = "Shared Company";
+  const list = (account, entityId) => request(account, { action: "list-lunch", values: { entityId } });
+  assert.equal((await list("a")).status, 403);
+  const enabled = await action("f", { shared: 0 }, "set-modules", { entityId: "shared", modules: ["people", "audit", "lunch"] });
+  assert.equal(enabled.status, 200);
+  assert.equal(enabled.body.user.entities[0].lunchCutoff, "11:00");
+  const hired = await action("a", enabled.body.revision, "staff", employee(company, "Sample lunch member"));
+  const self = hired.body.data.staff[0];
+  const second = await action("a", hired.body.revision, "staff", { ...employee(company, "Second lunch member"), code: "SAMPLE-02" });
+  const other = second.body.data.staff[0];
+  const pending = await action("a", second.body.revision, "staff", { ...employee(company, "Not active"), code: "SAMPLE-03" });
+  const activated = await action("a", pending.body.revision, "activate", { company, id: self.id, documents: "Sample" });
+  const ready = await action("a", activated.body.revision, "activate", { company, id: other.id, documents: "Sample" });
+  await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+    subject("self", "Sample member", [{ role: "employee", entityId: "shared", employeeId: self.id }]),
+  ] }] });
+  const day = (await list("a")).body.day;
+  assert.equal(day, "2026-12-15");
+  assert.deepEqual((await list("a")).body.companies[0].totals, { yes: 0, no: 0, unanswered: 2 });
+  assert.equal((await list("c")).status, 403);
+  assert.equal((await list("e", "retail")).status, 403);
+  assert.deepEqual((await list("b")).body.companies[0].rows, []);
+  const personal = (await list("e")).body.companies[0];
+  assert.equal(personal.canRespond, true);
+  assert.deepEqual(personal.rows.map(({ name, choice }) => [name, choice]), [["Sample lunch member", null]]);
+  assert.equal(personal.totals, undefined);
+  const values = { company, day, choice: "yes" };
+  assert.equal((await action("a", ready.body.revision, "lunch-respond", values)).status, 403);
+  assert.equal((await action("e", ready.body.revision, "lunch-respond", { ...values, employeeId: other.id })).status, 403);
+  const yes = await action("e", ready.body.revision, "lunch-respond", values);
+  assert.equal(yes.status, 200);
+  assert.deepEqual((await list("a")).body.companies[0].totals, { yes: 1, no: 0, unanswered: 1 });
+  t.mock.timers.setTime(Date.parse("2026-12-15T05:00:00.000Z"));
+  assert.equal((await list("e")).body.companies[0].canRespond, false);
+  assert.equal((await action("e", yes.body.revision, "lunch-respond", { ...values, choice: "no" })).status, 409);
+  assert.equal((await action("f", yes.body.revision, "set-lunch-cutoff", { entityId: "shared", cutoff: "27:15" })).status, 400);
+  const config = await action("f", yes.body.revision, "set-lunch-cutoff", { entityId: "shared", cutoff: "11:30" });
+  const no = await action("e", config.body.revision, "lunch-respond", { ...values, choice: "no" });
+  assert.equal(no.status, 200);
+  assert.deepEqual((await list("a")).body.companies[0].totals, { yes: 0, no: 1, unanswered: 1 });
+  const audit = (await request("a")).body.data.events.filter(({ action }) => action.startsWith("lunch-"));
+  assert.deepEqual(audit.map(({ action }) => action).sort(), ["lunch-cutoff", "lunch-no", "lunch-yes"]);
+  t.mock.timers.setTime(Date.parse("2026-12-16T01:00:00.000Z"));
+  assert.equal((await action("e", no.body.revision, "lunch-respond", values)).status, 409);
+  assert.deepEqual((await list("a")).body.companies[0].totals, { yes: 0, no: 0, unanswered: 2 });
 });

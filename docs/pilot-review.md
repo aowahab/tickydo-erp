@@ -9,7 +9,7 @@ Build new product functionality directly in the TickyOne codebase. Scheduled lun
 | P1 organization and access | Company and site setup, tenant administration, employee bindings and company roles, scoped expiring credentials, company module settings and branding | Platform onboarding, corporate SSO/MFA, privileged support controls |
 | P1 approvals and operations | One- and two-stage approval, deadlines, in-app escalation, scoped simulated delivery queue, local recurring worker, company queue monitor, paged audit history and CSV | Hosted scheduling, live Email/SMS providers, full policy controls, production observability |
 | P1 recovery | SQLite backup, integrity checks, non-overwriting restore, and upgrade rehearsal from the earlier escalation schema | PostgreSQL parity and hosted recovery, retention, approved recovery targets |
-| Independent P2 workplace functions | Scoped search, privacy-preserving company directory, notices, meeting rooms, company-specific linked services | Native TickyOne lunch and seat features, SSO and data connectors. |
+| Independent P2 workplace functions | Scoped search, privacy-preserving company directory, notices, meeting rooms, daily lunch responses, company-specific linked services | Lunch history and CSV, native TickyOne seat booking, SSO and data connectors. |
 | Initial P3 assistant | Notice excerpts with source titles in the sandbox. Optional OpenAI-backed answer with per-notice authorization, tenant guard and daily request limit | Live provider approval, retention review and broader answer evaluation |
 
 ## Review the demo

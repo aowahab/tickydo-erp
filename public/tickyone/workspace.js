@@ -15,6 +15,7 @@ const TickyWorkspace = (() => {
       actions: ["room-create", "room-book", "room-cancel"], data: [], optional: true },
     { id: "links", name: "Connected apps", pages: ["Connected apps"], employee: ["Connected apps"], actions: [], data: [], optional: true },
     { id: "directory", name: "Directory", pages: ["Directory"], employee: ["Directory"], actions: [], data: [], optional: true },
+    { id: "lunch", name: "Lunch", pages: ["Lunch"], employee: ["Lunch"], actions: ["lunch-respond"], data: [], optional: true },
   ];
   const ids = APPS.map(({ id }) => id);
   const defaultIds = APPS.filter(({ optional }) => !optional).map(({ id }) => id);
@@ -27,6 +28,7 @@ const TickyWorkspace = (() => {
     "approval-routing", "approval-deadline", "approval-escalation",
     "organization-company", "organization-site", "organization-department",
     "connected-app-add", "connected-app-edit", "connected-app-retire",
+    "lunch-cutoff",
   ];
   const connectedProviders = { microsoft: "Microsoft 365", sap: "SAP", other: "Other" };
   const connectedAudiences = { all: "All company users", hr: "HR operators", reviewer: "Reviewers", employee: "Employees" };
@@ -60,6 +62,7 @@ const TickyWorkspace = (() => {
   const noticeId = (list, record) => [list, record.id, record.status].join(":");
   function catalogue(role, enabled) {
     return APPS.filter(({ id }) => enabled.includes(id)).flatMap(({ id, name, pages, employee }) => {
+      if (id === "lunch" && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
       const accessible = role === "employee" ? employee : pages;
       return accessible.length ? [{ id, name, pages: accessible }] : [];
     });

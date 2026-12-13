@@ -143,6 +143,8 @@ const demoNotices = [{
 }];
 const demoRooms = [{ id: "sample-room", company: "Delta Foods", site: "Gazipur", name: "Training room", capacity: 12 }];
 const demoRoomBookings = [];
+const demoLunchCutoffs = new Map();
+const demoLunchChoices = new Map();
 const demoConnectedApps = [{
   id: "sample-office", company: "Delta Foods", name: "Microsoft 365 portal", provider: "microsoft",
   audience: "all", url: "https://www.microsoft365.com/", retiredAt: null,
@@ -456,9 +458,10 @@ function moduleSettings() {
   const catalog = TickyWorkspace.catalogue("hr", TickyWorkspace.ids);
   const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
     id: name, name, branding: demoBranding.get(name) || defaultBranding,
-    notificationChannels: demoAvailable(name), ...(demoModules.get(name) || { modules: TickyWorkspace.ids }),
+    notificationChannels: demoAvailable(name), lunchCutoff: demoLunchCutoffs.get(name) || "11:00",
+    ...(demoModules.get(name) || { modules: TickyWorkspace.ids }),
   }));
-  for (const { id, name, modules, latestChange, notificationChannels, branding } of entities) {
+  for (const { id, name, modules, latestChange, notificationChannels, branding, lunchCutoff } of entities) {
     if (company && company !== name) continue;
     const change = btn("Edit apps", () => modal(
       "Apps for " + name,
@@ -501,7 +504,17 @@ function moduleSettings() {
       },
       "Leave the display name blank to use the company name.",
     ));
-    view.append(el("article", box("line", el("h2", name), box("actions", change, channels, editBranding)),
+    const editLunch = modules.includes("lunch") ? btn("Edit lunch cutoff", () => modal(
+      "Lunch cutoff for " + name, [["cutoff", "Cutoff (Dhaka)", "time", lunchCutoff]],
+      async ({ cutoff }) => {
+        if (token) await save("set-lunch-cutoff", { entityId: id, cutoff });
+        else {
+          demoLunchCutoffs.set(name, cutoff);
+          if (cutoff !== lunchCutoff) logDemoConfiguration(name, "lunch-cutoff");
+        }
+      },
+    )) : null;
+    view.append(el("article", box("line", el("h2", name), box("actions", change, channels, editBranding, editLunch)),
       el("p", catalog.filter((app) => modules.includes(app.id)).map((app) => app.name).join(" · ") || "No apps enabled."),
       el("p", "Notification channels · " + (notificationChannels.map((id) => channelLabels[id]).join(", ") || "Off")),
       el("p", "Branding · " + (branding.displayName || name) + " · " + themeLabels[branding.theme]),
@@ -1297,6 +1310,59 @@ function workplaceDirectory() {
   load(0, "");
 }
 
+function lunchBoard() {
+  const results = el("div");
+  view.append(results);
+  const labels = { yes: "Yes", no: "No" };
+  const choiceLabel = (choice) => labels[choice] || "Unanswered";
+
+  function showResponse(companyName, row, day, canRespond) {
+    if (!row) return el("p", "An active employee assignment is required.");
+    return box("lunch-response",
+      el("p", row.name + " · " + choiceLabel(row.choice)),
+      canRespond ? box("actions", Object.entries(labels).map(([choice, label]) => btn(label, () => modal(
+        "Confirm lunch response", [], async () => {
+          if (token) await save("lunch-respond", { company: companyName, day, choice });
+          else demoLunchChoices.set(companyName, choice);
+        }, companyName + " · " + label,
+      ), choice === row.choice ? "primary" : ""))) : el("p", "The response window has closed."));
+  }
+
+  async function load() {
+    results.replaceChildren(el("p", "Loading lunch responses…"));
+    try {
+      const entityId = workspace && company ? user.entities.find(({ name }) => name === company)?.id : undefined;
+      const data = token ? await privateRequest(token, { action: "list-lunch", values: { entityId } }) : {
+        day: today,
+        companies: companies().filter((name) => enabled("lunch", name)).map((name) => {
+          const rows = db.staff.filter((row) => row.company === name && row.status === "Active").map((row, index) => ({
+            code: row.code, name: row.name, site: row.site,
+            choice: index === 0 ? demoLunchChoices.get(name) : index === 1 ? "yes" : index === 2 ? "no" : null,
+          }));
+          const totals = { yes: 0, no: 0, unanswered: 0 };
+          for (const row of rows) totals[row.choice || "unanswered"]++;
+          return { company: name, cutoff: demoLunchCutoffs.get(name) || "11:00", rows, totals, canRespond: true };
+        }),
+      };
+      if (!results.isConnected) return;
+      results.replaceChildren(...data.companies.map(({ company: name, cutoff, rows, canRespond, totals }) => {
+        const response = user.role === "employee" || user.role === "demo" ? showResponse(name, rows[0], data.day, canRespond) : null;
+        const roster = totals ? [
+          el("p", "Yes " + totals.yes + " · No " + totals.no + " · Unanswered " + totals.unanswered),
+          table("Roster", ["Employee", "Site", "Response"], rows.map((row) =>
+            [row.code + " · " + row.name, row.site, choiceLabel(row.choice)])),
+        ] : null;
+        return el("article", el("h2", name), el("p", data.day + " · Cutoff " + cutoff + " (Dhaka)"),
+          user.role === "demo" ? el("p", "Sample responses can be changed at any time.") : null,
+          response, roster);
+      }));
+    } catch (error) {
+      if (results.isConnected) results.replaceChildren(el("p", error.message));
+    }
+  }
+  load();
+}
+
 function render() {
   const tenantAdmin = user.role === "tenant-admin";
   const admin = tenantAdmin || user.role === "module-admin";
@@ -1332,7 +1398,7 @@ function render() {
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
   if (demoSettings) {
-    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory"].includes(id))) {
+    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory", "lunch"].includes(id))) {
       if (!Object.values(navigation).flat().includes(app.pages[0])) navigation.WORKSPACE.push(app.pages[0]);
     }
   }
@@ -1434,6 +1500,8 @@ function render() {
     connectedAppsBoard();
   } else if (page === "Directory") {
     workplaceDirectory();
+  } else if (page === "Lunch") {
+    lunchBoard();
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");

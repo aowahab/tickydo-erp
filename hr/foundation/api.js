@@ -20,11 +20,12 @@ const meetingRooms = require("./meeting-rooms");
 const connectedApps = require("./connected-apps");
 const noticeAssistant = require("./notice-assistant");
 const directory = require("./directory");
+const lunch = require("./lunch");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
 const adminActions = ["set-modules", "set-notification-policy", "set-branding", "set-approval-routes", "set-approval-deadlines",
-  "set-approval-escalation", ...connectedApps.actions];
+  "set-approval-escalation", "set-lunch-cutoff", ...connectedApps.actions];
 
 async function access(tx, claims, kind, action) {
   const { tenantId, subjectId, role } = claims;
@@ -137,6 +138,14 @@ async function manageSettings(tx, claims, context, body) {
         });
         Object.assign(entity, { escalationReviewer: reviewer, revision });
       }
+    } else if (body.action === "set-lunch-cutoff") {
+      const revision = await lunch.setCutoff(tx, tenantId, entity, body.values.cutoff);
+      if (revision !== null) {
+        await recordAudit(tx, claims, entity, {
+          id: crypto.randomUUID(), actor: actor.name, action: "lunch-cutoff", record: entity.id, at: new Date().toISOString(),
+        });
+        entity.revision = revision;
+      }
     } else {
       const changed = await connectedApps.change(tx, claims, entity, body.action, body.values);
       if (changed) {
@@ -155,6 +164,7 @@ async function manageSettings(tx, claims, context, body) {
     entities.push({
       id, name, modules, latestChange, branding, notificationChannels: await notifications.policy(tx, tenantId, id),
       deliverySummary: await notifications.deliverySummary(tx, tenantId, id),
+      ...(modules.includes("lunch") ? { lunchCutoff: await lunch.cutoffFor(tx, tenantId, id) } : {}),
       approvalRoutes, finalApprovalRoutes, approvalHours, escalationReviewer, reviewers: await routing.reviewers(tx, tenantId, id),
     });
     data.companies.push({ id, company: name });
@@ -297,6 +307,10 @@ async function write(tx, claims, context, body) {
     await notices.change(tx, claims, context.actor.name, entity, body.action, body.values);
     return;
   }
+  if (body.action === "lunch-respond") {
+    await lunch.respond(tx, claims, context.actor.name, entity, body.values);
+    return;
+  }
   if (workspaceApps.moduleFor(body.action) === "rooms") {
     await meetingRooms.change(tx, claims, context.actor.name, entity, body.action, body.values);
     return;
@@ -363,6 +377,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "list-connected-apps") return connectedApps.list(tx, claims, context.workspaces, body.values);
       if (body.action === "ask-notices") return noticeAssistant.prepare(tx, claims, context.workspaces, body.values);
       if (body.action === "list-directory") return directory.list(claims, context.workspaces, body.values);
+      if (body.action === "list-lunch") return lunch.list(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);
       return read(tx, claims, context);
