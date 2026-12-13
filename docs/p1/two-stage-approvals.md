@@ -2,6 +2,8 @@
 
 **Approval routing** supports a first and final reviewer for leave, payroll, and exit clearance. Single-review workflows continue to work with their existing settings. The final reviewer requires an explicit first reviewer, and their subject IDs must differ. Both reviewers still require the company grant and cannot decide their own submissions.
 
+The [next increment](approval-deadlines.md) adds configurable time limits per review stage and an overdue Inbox filter.
+
 | Requirements | Status | Implementation and evidence | Open work |
 | --- | --- | --- | --- |
 | A01, C02, E01, E02, E03 · Sequential decisions | Verified locally | `007-final-approval` adds an optional company-scoped final reviewer. SQLite API tests cover leave, payroll, and exit clearance. A first positive review advances the Inbox task while preserving pending status. | Additional stages, escalation and delegation, conditional routing |

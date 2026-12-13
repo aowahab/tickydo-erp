@@ -303,11 +303,13 @@ const HR = (() => {
         }
       }
     }
+    const at = new Date().toISOString();
+    if (["leave", "pay", "exit"].includes(action)) r.submittedAt = at;
     insert("events", {
       actor: user.name,
       action: auditAction,
       record: r.id,
-      at: new Date().toISOString(),
+      at,
     });
   }
   return { empty, visible, apply };

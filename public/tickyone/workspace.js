@@ -65,6 +65,13 @@ const TickyWorkspace = (() => {
   const reviewLabel = (label, stage) => stage === "first" && label !== "Reject" ? "Complete first review" : label;
   const stageLabel = (stage) => stage === "first" ? "First review" : "Final review";
   const validReviewPair = (first, final) => !final || Boolean(first && first !== final);
+  const validApprovalHours = (hours) => Number.isInteger(hours) && hours >= 0 && hours <= 720;
+  function approvalDeadline(hours, record, stage, now, originalTimestamp) {
+    if (!hours || !record) return null;
+    const start = stage === "final" ? record.firstApproval?.at : record.submittedAt ?? originalTimestamp;
+    const due = new Date(Date.parse(start) + hours * 3600000);
+    return Number.isFinite(due.getTime()) ? { dueAt: due.toISOString(), overdue: due.getTime() <= now } : null;
+  }
 
   function inbox(data, user, resolveReview = () => ({})) {
     const review = ["reviewer", "demo"].includes(user.role);
@@ -89,6 +96,6 @@ const TickyWorkspace = (() => {
   }
 
   return { ids, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
-    isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, catalogue, project, inbox };
+    isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

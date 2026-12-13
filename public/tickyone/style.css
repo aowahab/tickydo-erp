@@ -167,6 +167,10 @@ article .line h2 {
 article > p + .actions {
   margin-top: 12px;
 }
+.approval-overdue {
+  color: #9c2525;
+  font-weight: 650;
+}
 progress {
   accent-color: #16806d;
   width: 100%;

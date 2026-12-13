@@ -9,9 +9,10 @@ const moduleSelection = require("./modules");
 const notifications = require("./notifications");
 const branding = require("./branding");
 const routing = require("./approval-routing");
+const deadlines = require("./approval-deadlines");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
-const adminActions = ["set-modules", "set-notification-policy", "set-branding", "set-approval-routes"];
+const adminActions = ["set-modules", "set-notification-policy", "set-branding", "set-approval-routes", "set-approval-deadlines"];
 
 async function access(tx, claims, kind, action) {
   const { tenantId, subjectId, role } = claims;
@@ -37,6 +38,7 @@ async function access(tx, claims, kind, action) {
     workspace.modules = moduleSelection.selected(workspace.modules);
     workspace.branding = { displayName: workspace.display_name ?? "", theme: workspace.theme ?? "standard" };
     Object.assign(workspace, await routing.read(tx, tenantId, workspace.id));
+    workspace.approvalHours = admin || role === "reviewer" ? await deadlines.read(tx, tenantId, workspace.id) : {};
   }
   return { tenant, actor, workspaces };
 }
@@ -96,7 +98,7 @@ async function manageSettings(tx, claims, context, body) {
         });
         Object.assign(entity, { branding: desired, revision });
       }
-    } else {
+    } else if (body.action === "set-approval-routes") {
       const revision = await routing.update(tx, tenantId, entity, body.values.routes, body.values.finalRoutes);
       if (revision !== null) {
         await recordAudit(tx, claims, entity, {
@@ -104,16 +106,24 @@ async function manageSettings(tx, claims, context, body) {
         });
         entity.revision = revision;
       }
+    } else {
+      const revision = await deadlines.update(tx, tenantId, entity, body.values.hours);
+      if (revision !== null) {
+        await recordAudit(tx, claims, entity, {
+          id: crypto.randomUUID(), actor: actor.name, action: "approval-deadline", record: entity.id, at: new Date().toISOString(),
+        });
+        entity.revision = revision;
+      }
     }
   }
   const entities = [];
   const data = HR.empty();
-  for (const { id, name, modules, branding, approvalRoutes, finalApprovalRoutes } of workspaces) {
+  for (const { id, name, modules, branding, approvalRoutes, finalApprovalRoutes, approvalHours } of workspaces) {
     const latestChange = await tx.get(`SELECT actor,at FROM tickyone_module_change
       WHERE tenant_id=? AND entity_id=? ORDER BY revision DESC LIMIT 1`, [tenantId, id]);
     entities.push({
       id, name, modules, latestChange, branding, notificationChannels: await notifications.policy(tx, tenantId, id),
-      approvalRoutes, finalApprovalRoutes, reviewers: await routing.reviewers(tx, tenantId, id),
+      approvalRoutes, finalApprovalRoutes, approvalHours, reviewers: await routing.reviewers(tx, tenantId, id),
     });
     data.companies.push({ id, company: name });
   }
@@ -170,6 +180,7 @@ async function read(tx, claims, context) {
   const data = HR.empty();
   const entities = [];
   const inbox = [];
+  const now = Date.now();
   for (const workspace of context.workspaces) {
     const scoped = scopedData(claims, context, workspace);
     for (const [type, records] of Object.entries(scoped)) {
@@ -193,6 +204,7 @@ async function read(tx, claims, context) {
     }
     const items = inboxItems(claims, context, workspace, scoped);
     if (items.length) {
+      const due = await deadlines.dueDates(tx, claims.tenantId, workspace, items, scoped, now);
       const seen = await tx.all("SELECT item_id FROM tickyone_inbox_read WHERE tenant_id=? AND entity_id=? AND subject_id=?",
         [claims.tenantId, workspace.id, claims.subjectId]);
       const readIds = new Set(seen.map(({ item_id }) => item_id));
@@ -203,6 +215,7 @@ async function read(tx, claims, context) {
       }
       inbox.push(...items.map((item) => ({
         ...item, company: workspace.name, read: readIds.has(item.id), deliveries: statuses.get(item.id) || [],
+        ...due.get(item.id),
       })));
     }
     entities.push({

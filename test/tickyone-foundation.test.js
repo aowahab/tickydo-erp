@@ -55,7 +55,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   await provision(db, { tenants: [alpha, beta] });
   assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id),
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
-      "007-final-approval"]);
+      "007-final-approval", "008-approval-deadlines"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -437,8 +437,20 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   const finalRoutes = { leave: "review-b", payroll: "review-b", exits: "review-b" };
   const configured = await policy({ shared: 0 }, routes, finalRoutes);
   assert.deepEqual(configured.body.user.entities[0].finalApprovalRoutes, finalRoutes);
+  const setHours = (revision, hours, letter = "f", entityId = "shared") =>
+    action(letter, revision, "set-approval-deadlines", { entityId, hours });
+  const hourLimits = { leave: 24, payroll: 12, exits: 8 };
+  assert.equal((await setHours(configured.body.revision, { leave: 0.5 })).status, 400);
+  assert.equal((await setHours(configured.body.revision, { leave: 721 })).status, 400);
+  assert.equal((await setHours(configured.body.revision, { leave: "24" })).status, 400);
+  assert.equal((await setHours(configured.body.revision, hourLimits, "a")).status, 403);
+  assert.equal((await setHours(configured.body.revision, hourLimits, "f", "other")).status, 403);
+  const deadlinePolicy = await setHours(configured.body.revision, hourLimits);
+  assert.deepEqual(deadlinePolicy.body.user.entities[0].approvalHours, hourLimits);
+  assert.equal((await setHours(configured.body.revision, hourLimits)).status, 409);
+  assert.deepEqual((await setHours(deadlinePolicy.body.revision, hourLimits)).body.revision, deadlinePolicy.body.revision);
   const channels = { entityId: "shared", channels: ["email"] };
-  const notifications = await action("f", configured.body.revision, "set-notification-policy", channels);
+  const notifications = await action("f", deadlinePolicy.body.revision, "set-notification-policy", channels);
   assert.equal((await action("a", null, "set-notification-preference", channels)).status, 200);
   const hired = await action("a", notifications.body.revision, "staff", employee(company, "Fictional employee"));
   const person = hired.body.data.staff[0];
@@ -447,6 +459,23 @@ test("two-stage approvals hand work to the final reviewer without applying effec
     company, employee: person.id, start: "2026-12-10", end: "2026-12-10", reason: "Sample leave",
   });
   const decision = { company, id: submitted.body.data.leave[0].id, firstReview: false };
+  const submittedAt = submitted.body.data.leave[0].submittedAt;
+  const originalTask = (await request("c")).body.workspace.inbox[0];
+  assert.equal(Date.parse(originalTask.dueAt), Date.parse(submittedAt) + 24 * 3600000);
+  assert.equal(originalTask.overdue, false);
+  const legacyOrigin = "2026-01-02T10:00:00.000Z";
+  await db.tx(async (tx) => {
+    const saved = await tx.get("SELECT content FROM tickyone_company_workspace WHERE tenant_id=? AND entity_id='shared'", [tenant]);
+    const snapshot = JSON.parse(saved.content);
+    delete snapshot.leave[0].submittedAt;
+    await tx.run("UPDATE tickyone_company_workspace SET content=? WHERE tenant_id=? AND entity_id='shared'",
+      [JSON.stringify(snapshot), tenant]);
+    await tx.run("UPDATE tickyone_audit SET at=? WHERE tenant_id=? AND entity_id='shared' AND action='leave' AND record_id=?",
+      [legacyOrigin, tenant, decision.id]);
+  });
+  const olderTask = (await request("c")).body.workspace.inbox[0];
+  assert.equal(olderTask.dueAt, "2026-01-03T10:00:00.000Z");
+  assert.equal(olderTask.overdue, true);
   assert.equal((await request("d")).body.workspace.inbox.length, 0);
   assert.equal((await action("d", submitted.body.revision, "approve", decision)).status, 403);
   const preliminary = await action("c", submitted.body.revision, "approve", decision);
@@ -454,7 +483,10 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   assert.equal(preliminary.body.data.leave[0].firstApproval.reviewerId, "review-a");
   assert.equal(preliminary.body.workspace.inbox.length, 0);
   assert.equal((await request("a")).body.workspace.inbox.length, 0);
-  assert.equal((await request("d")).body.workspace.inbox[0].stage, "final");
+  const finalTask = (await request("d")).body.workspace.inbox[0];
+  assert.equal(finalTask.stage, "final");
+  assert.equal(finalTask.overdue, false);
+  assert.equal(Date.parse(finalTask.dueAt), Date.parse(preliminary.body.data.leave[0].firstApproval.at) + 24 * 3600000);
   assert.equal((await request("d")).body.data.leave[0].reviewAllowed, true);
   assert.equal((await action("c", preliminary.body.revision, "approve", decision)).status, 403);
   assert.equal((await action("d", submitted.body.revision, "approve", decision)).status, 409);
@@ -464,12 +496,16 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   const approved = await action("e", reassigned.body.revision, "approve", decision);
   assert.equal(approved.body.data.leave[0].status, "Approved");
   assert.equal(approved.body.data.leave[0].reviewerId, "review-c");
-  assert.deepEqual((await request("a")).body.workspace.inbox[0].deliveries, [{ channel: "email", status: "queued" }]);
+  const [notice] = (await request("a")).body.workspace.inbox;
+  assert.deepEqual(notice.deliveries, [{ channel: "email", status: "queued" }]);
+  assert.equal(notice.dueAt, undefined);
 
   const payroll = await action("a", approved.body.revision, "pay", {
     company, employee: person.id, month: "2026-10", tax: 0, benefits: 0, deductions: 0,
   });
   const release = { company, id: payroll.body.data.pay[0].id };
+  assert.equal(Date.parse((await request("c")).body.workspace.inbox[0].dueAt),
+    Date.parse(payroll.body.data.pay[0].submittedAt) + 12 * 3600000);
   const checkedPay = await action("c", payroll.body.revision, "release", release);
   assert.equal(checkedPay.body.data.pay[0].status, "Pending");
   const released = await action("d", checkedPay.body.revision, "release", release);
@@ -479,11 +515,16 @@ test("two-stage approvals hand work to the final reviewer without applying effec
     company, employee: person.id, end: "2026-12-31", clearance: "Sample clearance", settlement: 0,
   });
   const settle = { company, id: exit.body.data.exit[0].id };
-  const checkedExit = await action("c", exit.body.revision, "settle", settle);
+  assert.equal(Date.parse((await request("c")).body.workspace.inbox[0].dueAt),
+    Date.parse(exit.body.data.exit[0].submittedAt) + 8 * 3600000);
+  const disabledDeadline = await setHours(exit.body.revision, { ...hourLimits, exits: 0 });
+  assert.equal((await request("c")).body.workspace.inbox[0].dueAt, undefined);
+  const checkedExit = await action("c", disabledDeadline.body.revision, "settle", settle);
   assert.equal(checkedExit.body.data.staff[0].status, "Clearing");
   const settled = await action("d", checkedExit.body.revision, "settle", settle);
   assert.equal(settled.body.data.staff[0].status, "Separated");
   assert.equal(settled.body.data.events.filter(({ action }) => action === "approval-first").length, 3);
+  assert.equal(settled.body.data.events.filter(({ action }) => action === "approval-deadline").length, 2);
   const reset = await policy(settled.body.revision, {}, {});
   assert.deepEqual(reset.body.user.entities[0].finalApprovalRoutes, {});
 });

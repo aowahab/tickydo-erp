@@ -68,14 +68,15 @@ function seed() {
       const employee = d.staff[0].id;
       if (i === 1 && j === 3) continue;
       add("activate", { id: employee, documents: "Sample verification" });
-      if (j === 2)
+      if (j === 2) {
         add("leave", {
           employee,
           start: today,
           end: today,
           reason: "Personal",
         });
-      else
+        d.leave[0].submittedAt = new Date(Date.now() - (i === 0 ? 30 : 5) * 3600000).toISOString();
+      } else
         add("time", {
           employee,
           start: today,
@@ -113,7 +114,8 @@ let db = JSON.parse(sessionStorage.getItem(key)) || seed(),
   workspace,
   company = "",
   page = "Overview",
-  search = "";
+  search = "",
+  overdueOnly = false;
 const dialog = $("dialog"),
   view = $("section");
 const sandboxRead = new Set();
@@ -124,6 +126,11 @@ const demoDeliveries = new Map();
 const demoBranding = new Map();
 const demoApprovalRoutes = new Map();
 const demoFinalRoutes = new Map();
+const demoApprovalHours = new Map();
+const demoHoursFor = (name) => demoApprovalHours.get(name) || { leave: 24 };
+const deadlineFormat = new Intl.DateTimeFormat("en-GB", {
+  dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Dhaka",
+});
 const demoReviewers = [
   { id: "sample-reviewer-a", name: "Sample reviewer A" },
   { id: "sample-reviewer-b", name: "Sample reviewer B" },
@@ -448,9 +455,9 @@ function approvalSettings() {
   const workflows = Object.entries(TickyWorkspace.approvalWorkflows);
   const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
     id: name, name, approvalRoutes: demoApprovalRoutes.get(name) || {},
-    finalApprovalRoutes: demoFinalRoutes.get(name) || {}, reviewers: demoReviewers,
+    finalApprovalRoutes: demoFinalRoutes.get(name) || {}, approvalHours: demoHoursFor(name), reviewers: demoReviewers,
   }));
-  for (const { id, name, approvalRoutes, finalApprovalRoutes, reviewers } of entities) {
+  for (const { id, name, approvalRoutes, finalApprovalRoutes, approvalHours, reviewers } of entities) {
     if (company && company !== name) continue;
     const names = new Map(reviewers.map((reviewer) => [reviewer.id, reviewer.name]));
     const choices = reviewers.map(({ id, name }) => [id, name + " · " + id]);
@@ -482,12 +489,25 @@ function approvalSettings() {
       },
       "Routing applies to pending and future requests.",
     ));
-    view.append(el("article", box("line", el("h2", name), edit),
+    const editDeadlines = btn("Edit deadlines", () => modal(
+      "Approval deadlines for " + name,
+      workflows.map(([module, title]) => [module, title + " hours", "number", approvalHours[module] || 0]),
+      async (hours) => {
+        if (!Object.values(hours).every(TickyWorkspace.validApprovalHours)) {
+          throw Error("Use whole hours from 0 to 720 for each workflow.");
+        }
+        if (token) await save("set-approval-deadlines", { entityId: id, hours });
+        else demoApprovalHours.set(name, hours);
+      },
+      "Hours are counted separately for each review stage. Enter 0 to turn a deadline off.",
+    ));
+    view.append(el("article", box("line", el("h2", name), box("actions", edit, editDeadlines)),
       ...workflows.map(([module, title]) => {
         const assigned = approvalRoutes[module];
         const final = finalApprovalRoutes[module];
         const firstLabel = assigned ? names.get(assigned) || "Unavailable reviewer" : "Any company reviewer";
-        return el("p", title + " · " + firstLabel + (final ? " → " + (names.get(final) || "Unavailable reviewer") : ""));
+        const routing = firstLabel + (final ? " → " + (names.get(final) || "Unavailable reviewer") : "");
+        return el("p", title + " · " + routing + (approvalHours[module] ? " · " + approvalHours[module] + " h per review" : ""));
       })));
   }
 }
@@ -591,6 +611,7 @@ function render() {
             async (v) => {
               await request(v.secret, {});
               company = "";
+              overdueOnly = false;
               page = user.role === "employee" ? "Self-service" : workspace ? "Apps" : "Overview";
             },
           ),
@@ -650,14 +671,34 @@ function render() {
         }));
       }
     }
+    const now = Date.now();
     const items = (workspace?.inbox || (demoSettings
       ? TickyWorkspace.inbox(db, { ...user, subjectId: demoReviewer.id }, demoReviewStep)
       : TickyWorkspace.inbox(db, user)))
       .filter((item) => (!company || item.company === company) && enabled(TickyWorkspace.moduleForData(item.list), item.company) &&
         !item.read && !sandboxRead.has(item.id))
-      .sort((a, b) => Number(Boolean(b.actions.length)) - Number(Boolean(a.actions.length)));
-    if (!items.length) view.append(el("article", el("p", "You're all caught up.")));
-    for (const item of items) {
+      .map((item) => {
+        if (!demoSettings || !item.actions.length) return item;
+        const module = TickyWorkspace.moduleForData(item.list);
+        const record = db[item.list].find(({ id, company }) => id === item.record && company === item.company);
+        const submitted = db.events.find(({ action, record }) => action === item.list && record === item.record)?.at;
+        return { ...item, ...TickyWorkspace.approvalDeadline(demoHoursFor(item.company)[module], record, item.stage, now, submitted) };
+      })
+      .sort((a, b) => Number(Boolean(b.overdue)) - Number(Boolean(a.overdue)) ||
+        Number(Boolean(b.actions.length)) - Number(Boolean(a.actions.length)) ||
+        (a.dueAt || "9999").localeCompare(b.dueAt || "9999"));
+    if (overdueOnly || items.some((item) => item.dueAt)) {
+      const filter = select([["all", "All inbox items"], ["overdue", "Overdue only"]], overdueOnly ? "overdue" : "all");
+      filter.setAttribute("aria-label", "Inbox filter");
+      filter.onchange = () => {
+        overdueOnly = filter.value === "overdue";
+        render();
+      };
+      tools.append(filter);
+    }
+    const visibleItems = overdueOnly ? items.filter(({ overdue }) => overdue) : items;
+    if (!visibleItems.length) view.append(el("article", el("p", overdueOnly ? "No overdue approvals." : "You're all caught up.")));
+    for (const item of visibleItems) {
       const record = db[item.list].find(({ id, company }) => id === item.record && company === item.company);
       const deliveries = item.deliveries || (demoSettings ? demoDeliveries.get(item.id)?.deliveries : null);
       const controls = item.actions.length
@@ -673,8 +714,13 @@ function render() {
             button.disabled = false;
           }
         })];
+      const due = item.dueAt ? el("time", deadlineFormat.format(new Date(item.dueAt)) + " (Dhaka)") : null;
+      if (due) due.dateTime = item.dueAt;
+      const deadline = due ? el("p", item.overdue ? "Overdue since " : "Due ", due) : null;
+      if (deadline && item.overdue) deadline.className = "approval-overdue";
       view.append(el("article", box("line", el("h2", item.title), el("em", item.stage ? TickyWorkspace.stageLabel(item.stage) : item.status)),
         el("p", [item.employee, item.company, item.detail].join(" · ")),
+        deadline,
         deliveries?.length ? el("p", deliveries.map(({ channel, status }) => channelLabels[channel] + " · " + status).join(" / ")) : null,
         box("actions", controls)));
     }
