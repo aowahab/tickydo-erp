@@ -842,3 +842,44 @@ test("issued keys expire, rotate, stay tenant-scoped, and never appear in lists"
   const audit = await db.all("SELECT details FROM tickyone_access_event WHERE tenant_id=?", [tenant]);
   assert.ok(!JSON.stringify(audit).includes("tky_"));
 });
+
+test("workspace search respects company, role and module scope before ranking results", async () => {
+  const tenant = "search-alpha";
+  const db = await database();
+  const group = { ...alpha, id: tenant };
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("search-beta", "operator", "hr"),
+    [digest(key("e"))]: claims(tenant, "self", "employee"),
+  });
+  await provision(db, { tenants: [group, { ...beta, id: "search-beta" }] });
+  const search = (account, query, entityId) => request(account, { action: "search-workspace", values: { query, entityId } });
+  const company = "Shared Company";
+  const hired = await action("a", { shared: 0 }, "staff", employee(company, "তানিয়া রহমান"));
+  const person = hired.body.data.staff[0];
+  const active = await action("a", hired.body.revision, "activate", { company, id: person.id, documents: "Synthetic verification" });
+  const pay = await action("a", active.body.revision, "pay", {
+    company, employee: person.id, month: "2026-11", tax: 0, deductions: 0, benefits: 0,
+  });
+  await action("a", pay.body.revision, "hire", { company, name: "Fictional Search Candidate", role: "Technician", question: "Internal question phrase" });
+  await action("a", { retail: 0 }, "staff", employee("Retail Company", "Retail-only employee"));
+  await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+    subject("self", "Sample self", [{ role: "employee", entityId: "shared", employeeId: person.id }]),
+  ] }] });
+  const matching = await search("a", "sample-01 shared");
+  assert.equal(matching.body.results[0].title, "তানিয়া রহমান");
+  assert.ok(matching.body.results.every(({ company }) => company === "Shared Company"));
+  assert.equal((await search("a", "রহমান")).body.results[0].code, "SAMPLE-01");
+  assert.deepEqual((await search("b", "রহমান")).body.results, []);
+  assert.equal((await search("e", "রহমান")).body.results[0].page, "Self-service");
+  assert.deepEqual((await search("e", "2026-11")).body.results, []);
+  assert.deepEqual((await search("e", "Retail-only")).body.results, []);
+  assert.equal((await search("e", "employee", "retail")).status, 403);
+  assert.deepEqual((await search("a", "Internal question phrase")).body.results, []);
+  assert.equal((await search("a", "Search Candidate")).body.results[0].page, "Recruitment");
+  assert.deepEqual((await search("a", "Search Candidate", "retail")).body.results, []);
+  assert.equal((await search("a", "x".repeat(121))).status, 400);
+  await provision(db, { tenants: [{ ...group, entities: [{ ...group.entities[0], modules: ["people"] }], subjects: [] }] });
+  assert.deepEqual((await search("a", "Search Candidate")).body.results, []);
+  assert.deepEqual((await search("a", "2026-11")).body.results, []);
+});

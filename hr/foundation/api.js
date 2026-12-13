@@ -14,6 +14,7 @@ const escalation = require("./approval-escalation");
 const auditHistory = require("./audit-history");
 const organization = require("./organization");
 const accessKeys = require("./access-keys");
+const workspaceSearch = require("./workspace-search");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -334,6 +335,8 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       // Recheck issued credentials after acquiring the tenant lock used by access changes.
       if (issuedDigest && !await accessKeys.resolve(tx, issuedDigest)) throw new AppError(403, "Access denied.");
       if (body.action === "list-audit") return auditHistory.list(tx, claims, context.workspaces, body.values);
+      if (body.action === "search-workspace") return workspaceSearch.list(claims, context.workspaces, body.values,
+        (workspace) => scopedData(claims, context, workspace));
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);
       return read(tx, claims, context);

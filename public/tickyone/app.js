@@ -139,6 +139,7 @@ const demoAccessEvents = [];
 const companyRoleNames = { "module-admin": "Module administrator", hr: "HR operator", reviewer: "Reviewer", employee: "Employee self-service" };
 let accessQuery = "";
 let issuedPreview = null;
+let workspaceQuery = "";
 const demoHoursFor = (name) => demoApprovalHours.get(name) || { leave: 24 };
 const deadlineFormat = new Intl.DateTimeFormat("en-GB", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Dhaka",
@@ -914,6 +915,60 @@ function peopleAccess(tools) {
   load([null]);
 }
 
+function workspaceSearch() {
+  const input = el("input");
+  input.type = "search";
+  input.maxLength = 120;
+  input.value = workspaceQuery;
+  const form = el("form", el("label", "Search workspace", input), el("button", "Search"));
+  form.className = "audit-filters";
+  const results = el("div");
+  view.append(form, results);
+  let sequence = 0;
+  async function load() {
+    const id = ++sequence;
+    workspaceQuery = input.value.trim();
+    if (!workspaceQuery) {
+      results.replaceChildren(el("p", "Search by employee, record type, date, or status."));
+      return;
+    }
+    results.replaceChildren(el("p", "Searching…"));
+    try {
+      const terms = TickySearch.terms(workspaceQuery);
+      if (!terms) throw Error("Use up to 120 characters and 10 search terms.");
+      let matches;
+      if (workspace) {
+        const entityId = company ? user.entities.find(({ name }) => name === company)?.id : undefined;
+        ({ results: matches } = await privateRequest(token, { action: "search-workspace", values: { query: workspaceQuery, entityId } }));
+      } else {
+        matches = TickySearch.ranked(companies().flatMap((name) => {
+          const modules = TickyWorkspace.ids.filter((module) => enabled(module, name));
+          const pages = TickyWorkspace.catalogue(user.role, modules).flatMap((app) => app.pages);
+          if (user.role === "employee") pages.push("Self-service");
+          const source = Object.fromEntries(Object.entries(db).map(([type, records]) =>
+            [type, records.filter((record) => record.company === name)]));
+          return TickySearch.find(TickyWorkspace.project(source, modules, user.role), terms, { company: name, pages, role: user.role });
+        }));
+      }
+      if (id !== sequence || !results.isConnected) return;
+      results.replaceChildren(matches.length ? table("Matches", ["Result", "Type", "Company", "Details", "App"],
+        matches.map((entry) => [entry.title, entry.type, entry.company, entry.detail, btn("Open " + entry.page, () => {
+          company = entry.company;
+          page = entry.page;
+          search = entry.code || "";
+          render();
+        })])) : el("p", "No matching records in this selection."));
+    } catch (error) {
+      if (id === sequence && results.isConnected) results.replaceChildren(el("p", error.message));
+    }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    load();
+  };
+  load();
+}
+
 function render() {
   const tenantAdmin = user.role === "tenant-admin";
   const admin = tenantAdmin || user.role === "module-admin";
@@ -946,6 +1001,7 @@ function render() {
       ? { PERSONAL: ["Apps", "Inbox", "Self-service", "Leave", "Attendance", "Payslips", "Training", "Performance"] }
       : { WORKSPACE: ["Apps", "Inbox", ...(demoSettings ? ["Module settings"] : [])], ...groups };
   if (canSetNotifications) navigation.WORKSPACE.push("Notifications");
+  if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
   if (demoSettings || (workspace && ["hr", "reviewer"].includes(user.role) && apps.some(({ id }) => id === "audit"))) {
     navigation.CONTROL = [...(navigation.CONTROL || []), "Audit history"];
@@ -1003,6 +1059,7 @@ function render() {
               await request(v.secret, {});
               company = "";
               overdueOnly = false;
+              workspaceQuery = "";
               page = user.role === "employee" ? "Self-service" : workspace ? "Apps" : "Overview";
             },
           ),
@@ -1034,6 +1091,8 @@ function render() {
     organizationAdmin(tools);
   } else if (page === "People & access") {
     peopleAccess(tools);
+  } else if (page === "Search") {
+    workspaceSearch();
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");
