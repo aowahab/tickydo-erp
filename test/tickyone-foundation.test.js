@@ -6,6 +6,7 @@ const { createHash } = require("node:crypto");
 const handle = require("../hr/service");
 const { database } = require("../hr/foundation/store");
 const { provision } = require("../hr/foundation/provision");
+const { simulate } = require("../hr/foundation/notifications");
 
 const key = (character) => "Bearer " + character.repeat(64);
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -53,7 +54,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   const db = await database();
   await provision(db, { tenants: [alpha, beta] });
   assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id),
-    ["001-organization", "002-workspace", "003-module-admin"]);
+    ["001-organization", "002-workspace", "003-module-admin", "004-notifications"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -221,4 +222,66 @@ test("module administration is company-scoped, audited, and revision-checked", a
   await provision(db, { tenants: [{ ...group, entities: [], subjects: [{ ...settings, grants: [] }] }] });
   assert.equal((await request("f")).status, 403);
   assert.equal((await request("0")).status, 200);
+});
+
+test("decision alerts require company scope and opt-in, and simulations recheck eligibility", async () => {
+  const db = await database();
+  const group = {
+    id: "notify", name: "Notification sample group", entities: [entity("shared", "Shared Company"), entity("other", "Other Company")],
+    subjects: [
+      subject("settings", "Sample settings", grants("module-admin", "shared")),
+      subject("operator", "Sample HR", grants("hr", "shared")),
+      subject("review", "Sample reviewer", grants("reviewer", "shared")),
+    ],
+  };
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims("notify", "operator", "hr"),
+    [digest(key("c"))]: claims("notify", "review", "reviewer"),
+    [digest(key("e"))]: claims("notify", "employee", "employee"),
+    [digest(key("f"))]: claims("notify", "settings", "module-admin"),
+  });
+  await provision(db, { tenants: [group] });
+  const company = "Shared Company";
+  const hired = await action("a", { shared: 0 }, "staff", employee(company, "Notification sample"));
+  const person = hired.body.data.staff[0];
+  const active = await action("a", hired.body.revision, "activate", { company, id: person.id, documents: "Synthetic verification" });
+  await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+    subject("employee", "Sample employee", [{ role: "employee", entityId: "shared", employeeId: person.id }]),
+  ] }] });
+  const channels = { entityId: "shared", channels: ["email", "sms"] };
+  assert.equal((await action("e", null, "set-notification-preference", channels)).status, 400);
+  assert.equal((await action("a", active.body.revision, "set-notification-policy", channels)).status, 403);
+  assert.equal((await action("f", active.body.revision, "set-notification-policy", { ...channels, entityId: "other" })).status, 403);
+  const configured = await action("f", active.body.revision, "set-notification-policy", channels);
+  assert.equal(configured.status, 200);
+  assert.deepEqual((await request("e")).body.user.entities[0].notification, { available: ["email", "sms"], selected: [] });
+  assert.equal((await action("e", null, "set-notification-preference", { ...channels, subjectId: "operator" })).status, 200);
+  assert.deepEqual((await request("a")).body.user.entities[0].notification.selected, []);
+  assert.ok((await request("a")).body.data.events.some(({ action }) => action === "notification-channels"));
+
+  const leave = { company, employee: person.id, start: "2026-12-21", end: "2026-12-21", reason: "Sample request" };
+  const submitted = await action("e", configured.body.revision, "leave", leave);
+  const decision = { company, id: submitted.body.data.leave[0].id };
+  await db.exec([`CREATE TEMP TRIGGER fail_notification_enqueue BEFORE INSERT ON tickyone_notification_outbox
+    WHEN NEW.tenant_id='notify' BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END`]);
+  assert.equal((await action("c", submitted.body.revision, "approve", decision)).status, 503);
+  assert.equal((await request("e")).body.data.leave[0].status, "Pending");
+  await db.exec(["DROP TRIGGER fail_notification_enqueue"]);
+  const checked = await action("c", submitted.body.revision, "approve", decision);
+  assert.equal(checked.status, 200);
+  assert.equal((await action("c", submitted.body.revision, "approve", decision)).status, 409);
+  assert.equal((await request("c")).body.workspace.inbox.length, 0);
+  const recipient = () => request("e").then(({ body }) => body.workspace.inbox[0].deliveries);
+  assert.deepEqual(await recipient(), [{ channel: "email", status: "queued" }, { channel: "sms", status: "queued" }]);
+  assert.deepEqual(await simulate(db, "settings-beta"), { simulated: 0, suppressed: 0 });
+  assert.equal((await action("e", null, "set-notification-preference", { ...channels, channels: ["email"] })).status, 200);
+  assert.deepEqual(await simulate(db, "notify"), { simulated: 1, suppressed: 1 });
+  assert.deepEqual(await simulate(db, "notify"), { simulated: 0, suppressed: 0 });
+  assert.deepEqual(await recipient(), [{ channel: "email", status: "simulated" }, { channel: "sms", status: "suppressed" }]);
+
+  const hrRequest = await action("a", checked.body.revision, "leave", { ...leave, start: "2026-12-22", end: "2026-12-22" });
+  const secondId = hrRequest.body.data.leave[0].id;
+  assert.equal((await action("c", hrRequest.body.revision, "reject", { company, id: secondId })).status, 200);
+  assert.deepEqual((await request("a")).body.workspace.inbox.find(({ record }) => record === secondId).deliveries, []);
+  assert.ok((await request("e")).body.workspace.inbox.some(({ record, status }) => record === secondId && status === "Rejected"));
 });

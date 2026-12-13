@@ -118,6 +118,13 @@ const dialog = $("dialog"),
   view = $("section");
 const sandboxRead = new Set();
 const demoModules = new Map();
+const demoChannels = new Map();
+const demoPreferences = new Map();
+const demoDeliveries = new Map();
+const channelLabels = TickyWorkspace.channels;
+const channelIds = Object.keys(channelLabels);
+const demoAvailable = (name) => demoChannels.get(name) || channelIds;
+const demoChosen = (name) => (demoPreferences.get(name) || []).filter((channel) => demoAvailable(name).includes(channel));
 const enabled = (module, entity) => {
   const modules = workspace ? user.entities.find(({ name }) => name === entity)?.modules
     : (user.role === "demo" && demoModules.get(entity)?.modules) || TickyWorkspace.ids;
@@ -160,6 +167,14 @@ async function save(action, values) {
       action,
       values,
     );
+    const list = TickyWorkspace.reviewList(action);
+    if (list) {
+      const record = next[list].find(({ id }) => id === values.id);
+      const channels = demoChosen(values.company);
+      if (channels.length) demoDeliveries.set(TickyWorkspace.noticeId(list, record), {
+        company: values.company, module, deliveries: channels.map((channel) => ({ channel, status: "queued" })),
+      });
+    }
     sessionStorage.setItem(key, JSON.stringify(next));
     db = next;
   }
@@ -352,9 +367,9 @@ function slip(p) {
 function moduleSettings() {
   const catalog = TickyWorkspace.catalogue("hr", TickyWorkspace.ids);
   const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
-    id: name, name, ...(demoModules.get(name) || { modules: TickyWorkspace.ids }),
+    id: name, name, notificationChannels: demoAvailable(name), ...(demoModules.get(name) || { modules: TickyWorkspace.ids }),
   }));
-  for (const { id, name, modules, latestChange } of entities) {
+  for (const { id, name, modules, latestChange, notificationChannels } of entities) {
     if (company && company !== name) continue;
     const change = btn("Edit apps", () => modal(
       "Apps for " + name,
@@ -368,15 +383,46 @@ function moduleSettings() {
       },
       "Clearing a checkbox hides the app and preserves its records.",
     ));
-    view.append(el("article", box("line", el("h2", name), change),
+    const channels = btn("Edit notification channels", () => editChannels(
+      "Notification channels for " + name, channelIds, notificationChannels, async (selected) => {
+        if (token) await save("set-notification-policy", { entityId: id, channels: selected });
+        else demoChannels.set(name, selected);
+      },
+      "Members choose whether to queue decision alerts. Delivery is simulated in this build.",
+    ));
+    view.append(el("article", box("line", el("h2", name), box("actions", change, channels)),
       el("p", catalog.filter((app) => modules.includes(app.id)).map((app) => app.name).join(" · ") || "No apps enabled."),
+      el("p", "Notification channels · " + (notificationChannels.map((id) => channelLabels[id]).join(", ") || "Off")),
       latestChange ? el("p", "Last admin change by " + latestChange.actor + " · " + new Date(latestChange.at).toLocaleString()) : null));
+  }
+}
+
+function editChannels(title, available, selected, submit, summary) {
+  modal(title, available.map((id) => [id, channelLabels[id], "checkbox", selected.includes(id)]),
+    (fields) => submit(available.filter((id) => fields[id] === "on")), summary);
+}
+
+function notificationPreferences() {
+  const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
+    id: name, name, notification: { available: demoAvailable(name), selected: demoChosen(name) },
+  }));
+  view.append(el("p", "Choose channels for decisions on your requests. This build simulates delivery."));
+  for (const { id, name, notification: { available, selected } } of entities) {
+    if (company && company !== name) continue;
+    const active = available.filter((channel) => selected.includes(channel));
+    const edit = btn("Edit preferences", () => editChannels("Notifications for " + name, available, active, async (channels) => {
+      if (token) await save("set-notification-preference", { entityId: id, channels });
+      else demoPreferences.set(name, channels);
+    }));
+    view.append(el("article", box("line", el("h2", name), available.length ? edit : null),
+      el("p", available.length ? active.map((channel) => channelLabels[channel]).join(", ") || "Off" : "Company channels are off.")));
   }
 }
 
 function render() {
   const admin = user.role === "module-admin";
   const demoSettings = user.role === "demo";
+  const canSetNotifications = demoSettings || (workspace && ["hr", "employee"].includes(user.role));
   const scopedApps = workspace || (demoSettings && demoModules.size > 0);
   const allCompanies = db.companies.map((entry) => entry.company);
   const companiesInView = company ? [company] : allCompanies;
@@ -394,6 +440,7 @@ function render() {
     : user.role === "employee"
       ? { PERSONAL: ["Apps", "Inbox", "Self-service", "Leave", "Attendance", "Payslips", "Training", "Performance"] }
       : { WORKSPACE: ["Apps", "Inbox", ...(demoSettings ? ["Module settings"] : [])], ...groups };
+  if (canSetNotifications) navigation.WORKSPACE.push("Notifications");
   if (!Object.values(navigation).flat().includes(page)) page = admin ? "Module settings" : "Apps";
   const nav = $("nav");
   nav.replaceChildren();
@@ -466,12 +513,30 @@ function render() {
   const directory = page === "Employees";
   if (page === "Module settings") {
     moduleSettings();
+  } else if (page === "Notifications") {
+    notificationPreferences();
   } else if (page === "Apps") {
     view.append(apps.length ? box("app-grid", apps.map(({ name, pages }) => {
       const links = pages.map((destination) => btn(destination, () => go(destination)));
       return el("article", pages.length > 1 || name !== pages[0] ? el("h2", name) : null, box("actions", links));
     })) : el("article", el("p", "No apps available for this selection.")));
   } else if (page === "Inbox") {
+    if (demoSettings) {
+      const jobs = [...demoDeliveries.values()].filter((job) => !company || job.company === company);
+      if (jobs.some(({ deliveries }) => deliveries.some(({ status }) => status === "queued"))) {
+        tools.append(btn("Simulate delivery", () => {
+          for (const job of jobs) {
+            const chosen = enabled(job.module, job.company) ? demoChosen(job.company) : [];
+            for (const delivery of job.deliveries) {
+              if (delivery.status === "queued") {
+                delivery.status = chosen.includes(delivery.channel) ? "simulated" : "suppressed";
+              }
+            }
+          }
+          render();
+        }));
+      }
+    }
     const items = (workspace?.inbox || TickyWorkspace.inbox(db, user))
       .filter((item) => (!company || item.company === company) && enabled(TickyWorkspace.moduleForData(item.list), item.company) &&
         !item.read && !sandboxRead.has(item.id))
@@ -479,6 +544,7 @@ function render() {
     if (!items.length) view.append(el("article", el("p", "You're all caught up.")));
     for (const item of items) {
       const record = db[item.list].find(({ id, company }) => id === item.record && company === item.company);
+      const deliveries = item.deliveries || (demoSettings ? demoDeliveries.get(item.id)?.deliveries : null);
       const controls = item.actions.length
         ? item.actions.map(([key, label]) => action(label, key, record))
         : [btn("Mark read", async (event) => {
@@ -493,7 +559,9 @@ function render() {
           }
         })];
       view.append(el("article", box("line", el("h2", item.title), el("em", item.status)),
-        el("p", [item.employee, item.company, item.detail].join(" · ")), box("actions", controls)));
+        el("p", [item.employee, item.company, item.detail].join(" · ")),
+        deliveries?.length ? el("p", deliveries.map(({ channel, status }) => channelLabels[channel] + " · " + status).join(" / ")) : null,
+        box("actions", controls)));
     }
   } else if (page === "Self-service") {
     const pick = select(

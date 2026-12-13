@@ -7,6 +7,7 @@ const MIGRATIONS = [
   { id: "001-organization", statements: require("./migrations/001-organization") },
   { id: "002-workspace", statements: require("./migrations/002-workspace") },
   { id: "003-module-admin", statements: require("./migrations/003-module-admin") },
+  { id: "004-notifications", statements: require("./migrations/004-notifications") },
 ];
 let ready;
 

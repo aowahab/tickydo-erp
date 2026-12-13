@@ -8,3 +8,4 @@
 - [P1 foundation increment and local verification](docs/p1/foundation.md)
 - [P1 app launcher and approval inbox](docs/p1/workspace.md)
 - [P1 company app administration](docs/p1/module-admin.md)
+- [P1 approval notifications](docs/p1/notifications.md)

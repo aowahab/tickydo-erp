@@ -13,6 +13,8 @@ const TickyWorkspace = (() => {
   const ids = APPS.map(({ id }) => id);
   const moduleFor = (action) => APPS.find(({ actions }) => actions.includes(action))?.id;
   const moduleForData = (key) => APPS.find(({ data }) => data.includes(key))?.id;
+  const channels = { email: "Email", sms: "SMS" };
+  const noticeId = (list, record) => [list, record.id, record.status].join(":");
   function catalogue(role, enabled) {
     return APPS.filter(({ id }) => enabled.includes(id)).flatMap(({ id, name, pages, employee }) => {
       const accessible = role === "employee" ? employee : pages;
@@ -44,6 +46,7 @@ const TickyWorkspace = (() => {
     { list: "pay", title: "Payroll", detail: (row) => row.month, actions: [["release", "Release"]] },
     { list: "exit", title: "Exit clearance", detail: (row) => row.end, actions: [["settle", "Settle"]] },
   ];
+  const reviewList = (action) => REVIEWS.find(({ actions }) => actions.some(([id]) => action === id))?.list;
 
   function inbox(data, user) {
     const review = ["reviewer", "demo"].includes(user.role);
@@ -57,13 +60,13 @@ const TickyWorkspace = (() => {
       const decision = row.status !== "Pending" && (own || personal || user.role === "demo");
       if (!actionable && !decision) return [];
       return [{
-        id: [list, row.id, row.status].join(":"), list, title, detail: detail(row),
+        id: noticeId(list, row), list, title, detail: detail(row),
         employee: person.code + " · " + person.name, company: row.company,
         record: row.id, status: row.status, actions: actionable ? actions : [],
       }];
     }));
   }
 
-  return { ids, moduleFor, moduleForData, catalogue, project, inbox };
+  return { ids, moduleFor, moduleForData, channels, noticeId, reviewList, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;
