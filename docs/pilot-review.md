@@ -2,12 +2,14 @@
 
 This review records the synthetic implementation evidence for P1, independent P2 work, and the first P3 notice-assistant slice. [The master blueprint](../AGENTS.md) still defines the scope and phase ordering. Phase acceptance remains with the product owner.
 
+Build new product functionality directly in the TickyOne codebase. Scheduled lunch and seat features will be native TickyOne implementations with their own fixtures and tests. Existing standalone projects and their data are outside scope.
+
 | Area | Available in the local pilot | Remaining review |
 | --- | --- | --- |
 | P1 organization and access | Company and site setup, tenant administration, employee bindings and company roles, scoped expiring credentials, company module settings and branding | Platform onboarding, corporate SSO/MFA, privileged support controls |
 | P1 approvals and operations | One- and two-stage approval, deadlines, in-app escalation, scoped simulated delivery queue, local recurring worker, company queue monitor, paged audit history and CSV | Hosted scheduling, live Email/SMS providers, full policy controls, production observability |
 | P1 recovery | SQLite backup, integrity checks, non-overwriting restore, and upgrade rehearsal from the earlier escalation schema | PostgreSQL parity and hosted recovery, retention, approved recovery targets |
-| Independent P2 workplace functions | Scoped search, privacy-preserving company directory, notices, meeting rooms, company-specific linked services | Original lunch and seat source, migration reconciliation, SSO and data connectors |
+| Independent P2 workplace functions | Scoped search, privacy-preserving company directory, notices, meeting rooms, company-specific linked services | Native TickyOne lunch and seat features, SSO and data connectors. |
 | Initial P3 assistant | Notice excerpts with source titles in the sandbox. Optional OpenAI-backed answer with per-notice authorization, tenant guard and daily request limit | Live provider approval, retention review and broader answer evaluation |
 
 ## Review the demo
@@ -19,7 +21,6 @@ Use a fresh passwordless TickyOne sandbox, choose **Delta Foods**, and open **Ap
 - The SQLite suite includes same-name companies in different tenants, controlled HR approval, role and module entitlements, company-specific scheduling, credential expiry and revocation, and a data-preserving upgrade from migration 009.
 - The recovery rehearsal opens an isolated restored copy and checks access with two separate tenant identities.
 - Mobile Chromium checks used in-memory or temporary-file synthetic stores and an isolated loopback server. External service shortcuts were inspected without opening their destinations. The assistant's provider exchange was tested with a controlled mock.
-- Read-only repository discovery found candidate lunch and seat implementations outside the TickyOne checkout. The [legacy parity checklist](p0/legacy-parity.md) records the remaining source decisions and fixture comparisons.
 
 The [foundation workload](p1/measure-foundation.cjs) ran for 270 seconds with four fictional tenants, 12 companies, and 4,800 staff. It checked 10,504 in-process calls and 116 fixture writes, including permission checks and rejected stale writes, with zero failed checks. Median elapsed call time was 11.8 ms and p95 was 66.1 ms. These are local SQLite observations from an in-memory fixture. Production sizing still requires representative PostgreSQL, network, queue, and concurrency measurements. The complete local regression suite also passed in six consecutive runs.
 

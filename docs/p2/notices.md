@@ -9,4 +9,4 @@
 
 Enable **Notices** in **Module settings** for a synthetic company, then sign in as its HR operator. Open **Notices → Draft notice**. Enter a title and message and publish it when ready. A separate company reviewer or employee can open the published board. People who browse the board cannot edit or publish notices.
 
-This increment is independent of the legacy lunch and seat-booking source reconciliation. Those P0 dependencies remain open.
+This increment covers company notices in the TickyOne workspace.
