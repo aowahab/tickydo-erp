@@ -57,7 +57,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id),
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
-      "011-notification-runs", "012-tenant-organization"]);
+      "011-notification-runs", "012-tenant-organization", "013-tenant-member-access"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -726,4 +726,61 @@ test("tenant administration creates an isolated company, site, and department wi
   assert.deepEqual(audit.entries.map(({ action }) => action).sort(), ["organization-company", "organization-department", "organization-site"]);
   await provision(db, { tenants: [{ ...first, subjects: [{ ...admin, grants: [] }] }] });
   assert.equal((await request("f")).status, 403);
+});
+
+test("tenant administrators provision and revoke scoped company roles while protecting bootstrap administrators", async () => {
+  const tenant = "member-alpha";
+  const db = await database();
+  const keys = {
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("member-beta", "settings", "tenant-admin"),
+    [digest(key("f"))]: claims(tenant, "settings", "tenant-admin"),
+  };
+  process.env.HR_TENANT_ACCESS = JSON.stringify(keys);
+  const administrator = subject("settings", "Bootstrap admin", [{ role: "tenant-admin" }]);
+  await provision(db, { tenants: [
+    { ...alpha, id: tenant, subjects: [...alpha.subjects, administrator] },
+    { ...beta, id: "member-beta", subjects: [administrator, subject("foreign", "Foreign member", grants("reviewer", "shared"))] },
+  ] });
+  const list = (account, values = {}) => request(account, { action: "list-access", values });
+  assert.equal((await list("a")).status, 403);
+  const initial = (await request("f")).body;
+  const created = await action("f", initial.revision, "create-user", { name: "Sample Staff Access" });
+  assert.equal(created.status, 200);
+  const listing = (await list("f", { query: "STAFF" })).body;
+  assert.equal(listing.people.length, 1);
+  const [member] = listing.people;
+  assert.deepEqual([member.enabled, member.administrator, member.grants], [true, false, []]);
+  assert.deepEqual((await list("b", { query: "Staff Access" })).body.people, []);
+  assert.equal((await action("f", created.body.revision, "set-user-state", { subjectId: "settings", enabled: false })).status, 403);
+  assert.equal((await action("f", created.body.revision, "set-user-state", { subjectId: "foreign", enabled: false })).status, 404);
+  const grant = (revision, values) => action("f", revision, "set-company-grants", {
+    subjectId: member.id, entityId: "shared", ...values,
+  });
+  assert.equal((await grant(created.body.revision, { roles: ["tenant-admin"] })).status, 400);
+  assert.equal((await grant(created.body.revision, { roles: ["employee"], employeeCode: "NOT-THERE" })).status, 400);
+  const hr = (await request("a")).body;
+  const hired = await action("a", hr.revision, "staff", employee("Shared Company", "Fictional linked staff"));
+  assert.equal(hired.status, 200);
+  const first = await grant(created.body.revision, { roles: ["reviewer"], entityId: "retail" });
+  assert.equal(first.status, 200);
+  const assigned = await grant(first.body.revision, { roles: ["employee", "module-admin"], employeeCode: " sample-01 " });
+  assert.equal(assigned.status, 200);
+  assert.deepEqual((await list("f", { query: "Staff Access" })).body.people[0].grants, [
+    { entityId: "retail", role: "reviewer" }, { entityId: "shared", role: "employee" }, { entityId: "shared", role: "module-admin" },
+  ]);
+  assert.equal((await grant(first.body.revision, { roles: [] })).status, 409);
+  const unchanged = await grant(assigned.body.revision, { roles: ["module-admin", "employee"] });
+  assert.deepEqual(unchanged.body.revision, assigned.body.revision);
+  keys[digest(key("e"))] = claims(tenant, member.id, "employee");
+  process.env.HR_TENANT_ACCESS = JSON.stringify(keys);
+  assert.deepEqual((await request("e")).body.data.staff.map(({ name }) => name), ["Fictional linked staff"]);
+  const disabled = await action("f", assigned.body.revision, "set-user-state", { subjectId: member.id, enabled: false });
+  assert.equal(disabled.status, 200);
+  assert.equal((await request("e")).status, 403);
+  const enabled = await action("f", disabled.body.revision, "set-user-state", { subjectId: member.id, enabled: true });
+  assert.equal(enabled.status, 200);
+  assert.equal((await request("e")).status, 200);
+  assert.equal((await list("f")).body.recent.filter(({ action }) => action === "company-grants").length, 2);
+  assert.deepEqual((await list("b")).body.recent, []);
 });

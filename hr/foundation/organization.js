@@ -2,7 +2,8 @@
 
 const HR = require("../../public/tickyone/model");
 const { AppError } = require("../../lib/errors");
-const { validId } = require("./policy");
+const { validId, safeLabel } = require("./policy");
+const memberAccess = require("./member-access");
 
 const creationActions = {
   "create-entity": "organization-company", "create-site": "organization-site", "create-department": "organization-department",
@@ -20,17 +21,10 @@ async function sites(tx, tenantId, entityId) {
   return [...byId.values()];
 }
 
-function label(input) {
-  if (typeof input !== "string" || !input.trim() || input.trim().length > 120 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(input)) {
-    throw new AppError(400, "Use a name of 1 to 120 characters on a single line.");
-  }
-  return input.trim().normalize("NFC");
-}
-
 async function create(tx, claims, actor, body) {
   const { tenantId, subjectId } = claims;
   const id = crypto.randomUUID();
-  const name = label(body.values?.name);
+  const name = safeLabel(body.values?.name);
   const entityId = body.action === "create-entity" ? id : body.values?.entityId;
   let created;
   if (body.action === "create-entity") {
@@ -57,25 +51,32 @@ async function create(tx, claims, actor, body) {
   await tx.run(`INSERT INTO tickyone_audit (tenant_id,entity_id,id,subject_id,actor,action,record_id,at)
     VALUES (?,?,?,?,?,?,?,?)`,
   [tenantId, entityId, crypto.randomUUID(), subjectId, actor, creationActions[body.action], id, new Date().toISOString()]);
+  return true;
 }
 
 async function manage(tx, kind, claims, body) {
   const { tenantId, subjectId, role } = claims;
-  const lock = kind === "pg" ? (body.action ? " FOR UPDATE" : " FOR SHARE") : "";
+  const writing = body.action && body.action !== "list-access";
+  const lock = kind === "pg" ? (writing ? " FOR UPDATE" : " FOR SHARE") : "";
   const tenant = await tx.get("SELECT id,name,org_revision FROM tickyone_tenant WHERE id=?" + lock, [tenantId]);
   if (!tenant) throw new AppError(403, "Access denied.");
   const administrator = await tx.get(`SELECT s.name FROM tickyone_tenant_admin_grant g
     JOIN tickyone_subject s ON s.tenant_id=g.tenant_id AND s.id=g.subject_id
     WHERE g.tenant_id=? AND g.subject_id=? AND s.enabled=1`, [tenantId, subjectId]);
   if (!administrator) throw new AppError(403, "Access denied.");
-  if (body.action) {
-    if (!Object.hasOwn(creationActions, body.action)) throw new AppError(403, "Organization administration access only.");
+  if (body.action === "list-access") return memberAccess.list(tx, tenantId, body.values);
+  if (writing) {
+    const membershipChange = memberAccess.actions.includes(body.action);
+    if (!membershipChange && !Object.hasOwn(creationActions, body.action)) throw new AppError(403, "Organization administration access only.");
     if (body.revision?.organization !== tenant.org_revision) throw new AppError(409, "Organization changed. Refresh and retry.");
-    await create(tx, claims, administrator.name, body);
-    const updated = await tx.get(`UPDATE tickyone_tenant SET org_revision=org_revision+1
-      WHERE id=? AND org_revision=? RETURNING org_revision`, [tenantId, tenant.org_revision]);
-    if (!updated) throw new AppError(409, "Organization changed. Refresh and retry.");
-    tenant.org_revision = updated.org_revision;
+    const changed = membershipChange ? await memberAccess.change(tx, claims, administrator.name, body.action, body.values)
+      : await create(tx, claims, administrator.name, body);
+    if (changed) {
+      const updated = await tx.get(`UPDATE tickyone_tenant SET org_revision=org_revision+1
+        WHERE id=? AND org_revision=? RETURNING org_revision`, [tenantId, tenant.org_revision]);
+      if (!updated) throw new AppError(409, "Organization changed. Refresh and retry.");
+      tenant.org_revision = updated.org_revision;
+    }
   }
   const entities = await tx.all("SELECT id,name FROM tickyone_entity WHERE tenant_id=? ORDER BY name,id", [tenantId]);
   const data = HR.empty();

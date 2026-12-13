@@ -131,6 +131,13 @@ const demoApprovalHours = new Map();
 const demoEscalation = new Map();
 const demoConfigurationEvents = [];
 const demoSites = new Map();
+const demoMembers = [
+  { id: "sample-operator", name: "Sample HR operator", enabled: true, administrator: false, grants: [] },
+  { id: "sample-reviewer", name: "Sample reviewer", enabled: true, administrator: false, grants: [] },
+];
+const demoAccessEvents = [];
+const companyRoleNames = { "module-admin": "Module administrator", hr: "HR operator", reviewer: "Reviewer", employee: "Employee self-service" };
+let accessQuery = "";
 const demoHoursFor = (name) => demoApprovalHours.get(name) || { leave: 24 };
 const deadlineFormat = new Intl.DateTimeFormat("en-GB", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Dhaka",
@@ -761,6 +768,102 @@ function organizationAdmin(tools) {
   }
 }
 
+function peopleAccess(tools) {
+  const entities = (workspace ? user.entities : db.companies.map(({ id, company }) => ({ id, name: company })))
+    .filter(({ name }) => !company || company === name);
+  const companyNames = new Map(entities.map(({ id, name }) => [id, name]));
+  const accessEvent = (subject, action, entityId) => demoAccessEvents.unshift({
+    subject, action, entityId, actor: demo.name, at: new Date().toISOString(),
+  });
+  tools.append(btn("Add user", () => modal("Add user", [["name", "Name"]], async ({ name }) => {
+    const clean = name.trim().normalize("NFC");
+    if (!clean || clean.length > 120) throw Error("Use a name of 1 to 120 characters.");
+    if (token) await save("create-user", { name: clean });
+    else {
+      demoMembers.unshift({ id: crypto.randomUUID(), name: clean, enabled: true, administrator: false, grants: [] });
+      accessEvent(clean, "user-created");
+    }
+    accessQuery = clean;
+  }), "primary"));
+
+  const query = el("input");
+  query.type = "search";
+  query.value = accessQuery;
+  query.maxLength = 120;
+  const form = el("form", el("label", "Find a user", query), el("button", "Search"));
+  form.className = "audit-filters";
+  const results = el("div");
+  view.append(form, results);
+  const card = (person) => {
+    const changeState = btn(person.enabled ? "Disable user" : "Enable user", async () => {
+      try {
+        if (token) await save("set-user-state", { subjectId: person.id, enabled: !person.enabled });
+        else {
+          person.enabled = !person.enabled;
+          accessEvent(person.name, person.enabled ? "user-enabled" : "user-disabled");
+        }
+        render();
+      } catch (error) {
+        alert(error.message);
+      }
+    });
+    const pick = select(entities.map(({ id, name }) => [id, name]));
+    const editRoles = btn("Edit company access", () => {
+      const entityId = pick.value;
+      const selected = person.grants.filter((grant) => grant.entityId === entityId).map(({ role }) => role);
+      modal("Access for " + person.name,
+        [
+          ...Object.entries(companyRoleNames).map(([id, name]) => [id, name, "checkbox", selected.includes(id)]),
+          ["employeeCode", "Employee code for self-service", "text", "", true],
+        ],
+        async (fields) => {
+          const roles = Object.keys(companyRoleNames).filter((id) => fields[id] === "on");
+          if (token) {
+            await save("set-company-grants", { subjectId: person.id, entityId, roles, employeeCode: fields.employeeCode });
+          } else {
+            if (roles.includes("employee") && !selected.includes("employee") &&
+                !db.staff.some((employee) => employee.company === companyNames.get(entityId) &&
+                  employee.code === fields.employeeCode.trim().toUpperCase())) throw Error("Enter an employee code from this company.");
+            person.grants = person.grants.filter((grant) => grant.entityId !== entityId).concat(roles.map((role) => ({ entityId, role })));
+            accessEvent(person.name, "company-grants", entityId);
+          }
+        }, companyNames.get(entityId) + " · Leave the employee code blank to keep an existing link.");
+    });
+    return el("article",
+      box("line", el("h2", person.name), el("em", person.administrator ? "Tenant administrator" : person.enabled ? "Enabled" : "Disabled")),
+      el("p", person.grants.filter(({ entityId }) => companyNames.has(entityId))
+        .map(({ entityId, role }) => companyNames.get(entityId) + " · " + companyRoleNames[role]).join(" / ") ||
+        (person.administrator ? "Managed through provisioning." : "No company access in this selection.")),
+      person.administrator ? null : box("actions", changeState, entities.length ? [el("label", "Company for " + person.name, pick), editRoles] : null));
+  };
+  let sequence = 0;
+  async function load(cursors) {
+    const id = ++sequence;
+    results.replaceChildren(el("p", "Loading users…"));
+    try {
+      const { people, next, recent } = workspace
+        ? await privateRequest(token, { action: "list-access", values: { query: accessQuery, cursor: cursors.at(-1) } })
+        : { people: demoMembers.filter((user) => user.name.toLowerCase().includes(accessQuery.toLowerCase())), next: null, recent: demoAccessEvents };
+      if (id !== sequence || !results.isConnected) return;
+      results.replaceChildren(...(people.length ? people.map(card) : [el("p", "No users match this search.")]));
+      if (cursors.length > 1 || next) results.append(box("actions",
+        cursors.length > 1 ? btn("Previous page", () => load(cursors.slice(0, -1))) : null,
+        next ? btn("Next page", () => load([...cursors, next])) : null));
+      const names = new Map((workspace ? user.entities : entities).map(({ id, name }) => [id, name]));
+      if (recent.length) results.append(table("Recent access changes", ["Time (Dhaka)", "User", "Action", "Company", "Changed by"],
+        recent.map((entry) => [deadlineFormat.format(new Date(entry.at)), entry.subject, entry.action, names.get(entry.entityId) || "", entry.actor])));
+    } catch (error) {
+      if (id === sequence && results.isConnected) results.replaceChildren(el("p", error.message));
+    }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    accessQuery = query.value.trim();
+    load([null]);
+  };
+  load([null]);
+}
+
 function render() {
   const tenantAdmin = user.role === "tenant-admin";
   const admin = tenantAdmin || user.role === "module-admin";
@@ -781,7 +884,7 @@ function render() {
     .filter(({ id }) => !scopedApps || companiesInView.some((name) => enabled(id, name)));
   const fullCompanyView = !admin && allCompanies.filter((name) => !company || name === company)
     .every((name) => TickyWorkspace.ids.every((id) => enabled(id, name)));
-  const navigation = tenantAdmin ? { ADMINISTRATION: ["Organization"] }
+  const navigation = tenantAdmin ? { ADMINISTRATION: ["Organization", "People & access"] }
     : admin ? { ADMINISTRATION: ["Module settings", "Approval routing", "Delivery monitor", "Audit history"] }
     : scopedApps
     ? {
@@ -793,7 +896,7 @@ function render() {
       ? { PERSONAL: ["Apps", "Inbox", "Self-service", "Leave", "Attendance", "Payslips", "Training", "Performance"] }
       : { WORKSPACE: ["Apps", "Inbox", ...(demoSettings ? ["Module settings"] : [])], ...groups };
   if (canSetNotifications) navigation.WORKSPACE.push("Notifications");
-  if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization");
+  if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
   if (demoSettings || (workspace && ["hr", "reviewer"].includes(user.role) && apps.some(({ id }) => id === "audit"))) {
     navigation.CONTROL = [...(navigation.CONTROL || []), "Audit history"];
   }
@@ -878,6 +981,8 @@ function render() {
     moduleSettings();
   } else if (page === "Organization") {
     organizationAdmin(tools);
+  } else if (page === "People & access") {
+    peopleAccess(tools);
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");
