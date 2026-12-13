@@ -25,3 +25,4 @@
 - [Workplace notices](docs/p2/notices.md)
 - [Meeting room availability and booking](docs/p2/meeting-rooms.md)
 - [Connected app shortcuts](docs/p2/connected-apps.md)
+- [Source-grounded notice assistant](docs/p3/notice-assistant.md)

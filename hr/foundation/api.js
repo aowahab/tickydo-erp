@@ -18,6 +18,7 @@ const workspaceSearch = require("./workspace-search");
 const notices = require("./notices");
 const meetingRooms = require("./meeting-rooms");
 const connectedApps = require("./connected-apps");
+const noticeAssistant = require("./notice-assistant");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -359,11 +360,12 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "list-notices") return notices.list(tx, claims, context.workspaces, body.values);
       if (body.action === "list-rooms") return meetingRooms.list(tx, claims, context.workspaces, body.values);
       if (body.action === "list-connected-apps") return connectedApps.list(tx, claims, context.workspaces, body.values);
+      if (body.action === "ask-notices") return noticeAssistant.prepare(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);
       return read(tx, claims, context);
     });
-    return response(200, result);
+    return response(200, body.action === "ask-notices" ? await noticeAssistant.answer(result) : result);
   } catch (error) {
     if (error instanceof AppError) return response(error.status, { error: error.message });
     return response(503, { error: "Tenant HR storage unavailable." });

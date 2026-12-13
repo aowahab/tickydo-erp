@@ -7,7 +7,7 @@ const { advanceCompanyRevision } = require("./store");
 const pageSize = 30;
 const today = () => new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 10);
 
-function fields(values) {
+function fields(values, current = 0) {
   const title = safeLabel(values.title);
   if (typeof values.body !== "string" || !values.body.trim() || values.body.trim().length > 3000) {
     throw new AppError(400, "Enter a message of up to 3,000 characters.");
@@ -20,7 +20,8 @@ function fields(values) {
       throw new AppError(400, "Choose a valid end date.");
     }
   }
-  return { title, body: values.body.trim(), endsOn };
+  if (values.allowAi !== undefined && typeof values.allowAi !== "boolean") throw new AppError(400, "Choose a valid AI sharing setting.");
+  return { title, body: values.body.trim(), endsOn, allowAi: values.allowAi === undefined ? current : Number(values.allowAi) };
 }
 
 async function list(tx, claims, workspaces, values = {}) {
@@ -42,7 +43,7 @@ async function list(tx, claims, workspaces, values = {}) {
     conditions.push("(created_at<? OR (created_at=? AND entity_id<?) OR (created_at=? AND entity_id=? AND id<?))");
     args.push(cursor.at, cursor.at, cursor.entityId, cursor.at, cursor.entityId, cursor.id);
   }
-  const rows = await tx.all(`SELECT id,entity_id AS "entityId",title,body,status,ends_on AS "endsOn",
+  const rows = await tx.all(`SELECT id,entity_id AS "entityId",title,body,status,ends_on AS "endsOn"${claims.role === "hr" ? ',ai_allowed AS "allowAi"' : ""},
     created_at AS "createdAt",published_at AS "publishedAt" FROM tickyone_notice
     WHERE tenant_id=? AND entity_id IN (${[...companies].map(() => "?").join(",")})
     ${conditions.map((condition) => "AND " + condition).join(" ")}
@@ -58,21 +59,21 @@ async function change(tx, claims, actor, entity, action, values) {
   const id = action === "notice-create" ? crypto.randomUUID() : values.id;
   const at = new Date().toISOString();
   if (action === "notice-create") {
-    const { title, body, endsOn } = fields(values);
+    const { title, body, endsOn, allowAi } = fields(values);
     await tx.run(`INSERT INTO tickyone_notice
-      (tenant_id,entity_id,id,author_id,title,body,ends_on,status,created_at) VALUES (?,?,?,?,?,?,?,'draft',?)`,
-    [tenantId, entity.id, id, subjectId, title, body, endsOn, at]);
+      (tenant_id,entity_id,id,author_id,title,body,ends_on,status,created_at,ai_allowed) VALUES (?,?,?,?,?,?,?,'draft',?,?)`,
+    [tenantId, entity.id, id, subjectId, title, body, endsOn, at, allowAi]);
   } else {
-    const notice = validId(id) && await tx.get("SELECT status,ends_on FROM tickyone_notice WHERE tenant_id=? AND entity_id=? AND id=?",
+    const notice = validId(id) && await tx.get("SELECT status,ends_on,ai_allowed FROM tickyone_notice WHERE tenant_id=? AND entity_id=? AND id=?",
       [tenantId, entity.id, id]);
     if (!notice) throw new AppError(404, "Notice unavailable.");
     if (notice.status === "archived" || (action !== "notice-archive" && notice.status !== "draft")) {
       throw new AppError(409, "This notice has already moved past that step.");
     }
     if (action === "notice-edit") {
-      const { title, body, endsOn } = fields(values);
-      await tx.run("UPDATE tickyone_notice SET title=?,body=?,ends_on=? WHERE tenant_id=? AND entity_id=? AND id=?",
-        [title, body, endsOn, tenantId, entity.id, id]);
+      const { title, body, endsOn, allowAi } = fields(values, notice.ai_allowed);
+      await tx.run("UPDATE tickyone_notice SET title=?,body=?,ends_on=?,ai_allowed=? WHERE tenant_id=? AND entity_id=? AND id=?",
+        [title, body, endsOn, allowAi, tenantId, entity.id, id]);
     } else if (action === "notice-publish") {
       if (notice.ends_on && notice.ends_on < today()) throw new AppError(400, "Choose an end date that has not passed.");
       await tx.run("UPDATE tickyone_notice SET status='published',published_at=? WHERE tenant_id=? AND entity_id=? AND id=?",

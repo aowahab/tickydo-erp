@@ -985,11 +985,16 @@ function noticeBoard(tools) {
   const manage = ["hr", "demo"].includes(user.role);
   const companyOptions = companies().filter((name) => enabled("notices", name));
   const results = el("div");
-  view.append(results);
+  const assistantPanel = el("div");
+  tools.append(btn("Ask notices", () => {
+    if (assistantPanel.childElementCount) assistantPanel.replaceChildren();
+    else noticeAssistant(assistantPanel);
+  }));
+  view.append(assistantPanel, results);
   const changed = async (action, values) => {
     if (token) return save(action, values);
     const record = demoNotices.find(({ id }) => id === values.id);
-    const fields = { title: values.title?.trim(), body: values.body?.trim(), endsOn: values.endsOn || null };
+    const fields = { title: values.title?.trim(), body: values.body?.trim(), endsOn: values.endsOn || null, allowAi: values.allowAi };
     if (["notice-create", "notice-edit"].includes(action) &&
       (!fields.title || fields.title.length > 120 || !fields.body || fields.body.length > 3000)) {
       throw Error("Enter a title and a message of up to 3,000 characters.");
@@ -1009,7 +1014,9 @@ function noticeBoard(tools) {
     ["title", "Title", "text", record?.title],
     ["body", "Message", "textarea", record?.body],
     ["endsOn", "Last day to display (Dhaka)", "date", record?.endsOn, true],
-  ], (fields) => changed(record ? "notice-edit" : "notice-create", { ...fields, ...(record ? { id: record.id, company: record.company } : {}) }));
+    ["allowAi", "Allow AI to use excerpts after publication", "checkbox", Boolean(record?.allowAi)],
+  ], (fields) => changed(record ? "notice-edit" : "notice-create", { ...fields, allowAi: fields.allowAi === "on",
+    ...(record ? { id: record.id, company: record.company } : {}) }));
   if (manage && companyOptions.length) tools.append(btn("Draft notice", () => edit(), "primary"));
 
   const card = (record) => {
@@ -1023,6 +1030,7 @@ function noticeBoard(tools) {
     message.className = "notice-copy";
     return el("article", box("line", el("h2", record.title), manage ? el("em", badge) : null),
       el("p", description.join(" · ")), message,
+      manage && record.allowAi ? el("p", "Approved for AI excerpts") : null,
       manage ? box("actions",
         record.status === "draft" ? [btn("Edit notice", () => edit(record)), transition("Publish", "notice-publish")] : null,
         record.status !== "archived" ? transition("Archive", "notice-archive") : null) : null);
@@ -1045,6 +1053,53 @@ function noticeBoard(tools) {
     }
   }
   load([null]);
+}
+
+function noticeAssistant(panel) {
+  const question = el("textarea");
+  question.maxLength = 300;
+  question.required = true;
+  const share = el("input");
+  share.type = "checkbox";
+  const permission = el("label", share, "Send my question and approved notice excerpts to the configured AI provider");
+  permission.className = "checkbox-field";
+  const submit = el("button", "Find answer");
+  const form = el("form", el("label", "Question about published notices", question),
+    token ? permission : null, submit);
+  const results = el("div");
+  panel.append(el("article", el("h2", "Ask about notices"), form, results));
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    results.replaceChildren(el("p", "Checking notices…"));
+    try {
+      const text = question.value.trim();
+      if (!text) throw Error("Enter a question.");
+      const entityId = company ? user.entities?.find(({ name }) => name === company)?.id : undefined;
+      const data = token
+        ? await privateRequest(token, { action: "ask-notices", values: { question: text, entityId, useProvider: share.checked } })
+        : TickyNoticeAnswers.excerpts(TickyNoticeAnswers.references(demoNotices.filter((notice) => notice.status === "published" &&
+          (!notice.endsOn || notice.endsOn >= today) && (!company || notice.company === company) && enabled("notices", notice.company)), text));
+      if (!results.isConnected) return;
+      if (!data.sources.length) {
+        results.replaceChildren(el("p", "No matching published notices."));
+        return;
+      }
+      const summary = data.mode === "model" ? data.answer : data.allowanceExhausted ? "Daily AI allowance reached. Here are the source excerpts."
+        : share.checked ? "AI generation is unavailable. Here are the source excerpts." : "";
+      results.replaceChildren(
+        summary ? el("p", summary) : "",
+        el("h3", "Published sources"),
+        ...data.sources.map((source) => box("room-card", el("strong", source.title + " · " + source.company),
+          Object.assign(el("p", source.excerpt), { className: "notice-copy" }))),
+      );
+    } catch (error) {
+      if (results.isConnected) results.replaceChildren(el("p", error.message));
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  question.focus();
 }
 
 function meetingRooms(tools) {
