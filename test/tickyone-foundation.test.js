@@ -6,7 +6,7 @@ const { createHash } = require("node:crypto");
 const handle = require("../hr/service");
 const { database } = require("../hr/foundation/store");
 const { provision } = require("../hr/foundation/provision");
-const { queueEscalations, simulate } = require("../hr/foundation/notifications");
+const { queueEscalations, simulate, runCycle, recentRuns } = require("../hr/foundation/notifications");
 
 const key = (character) => "Bearer " + character.repeat(64);
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -55,7 +55,8 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   await provision(db, { tenants: [alpha, beta] });
   assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id),
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
-      "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery"]);
+      "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
+      "011-notification-runs"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -494,7 +495,7 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   assert.equal(await queueEscalations(db, tenant), 0);
   assert.equal((await action("0", null, "set-notification-preference", both)).status, 200);
   assert.equal(await queueEscalations(db, "route-beta"), 0);
-  assert.equal(await queueEscalations(db, tenant), 2);
+  assert.deepEqual(await runCycle(db, tenant, { queueOnly: true }), { queuedEscalations: 2 });
   assert.equal(await queueEscalations(db, tenant), 0);
   const [firstAlert] = (await request("0")).body.workspace.inbox;
   assert.deepEqual([firstAlert.escalation, firstAlert.stage, firstAlert.record, firstAlert.overdue, firstAlert.actions],
@@ -502,7 +503,22 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   assert.equal(firstAlert.dueAt, olderTask.dueAt);
   assert.deepEqual(firstAlert.deliveries, [{ channel: "email", status: "queued" }, { channel: "sms", status: "queued" }]);
   assert.equal((await action("0", null, "set-notification-preference", channels)).status, 200);
-  assert.deepEqual(await simulate(db, tenant), { simulated: 1, suppressed: 1 });
+  await db.exec([`CREATE TEMP TRIGGER force_worker_failure BEFORE UPDATE ON tickyone_notification_outbox
+    WHEN NEW.tenant_id='two-stage' BEGIN SELECT RAISE(ABORT, 'synthetic job failure'); END`]);
+  await assert.rejects(runCycle(db, tenant), /synthetic job failure/);
+  assert.equal((await request("0")).body.workspace.inbox[0].deliveries[0].status, "queued");
+  await db.exec(["DROP TRIGGER force_worker_failure"]);
+  assert.deepEqual(await runCycle(db, tenant), { queuedEscalations: 0, simulated: 1, suppressed: 1 });
+  const runs = await recentRuns(db, tenant);
+  assert.equal(runs.length, 3);
+  assert.ok(runs.some(({ status, simulated, suppressed }) => status === "completed" && simulated === 1 && suppressed === 1));
+  assert.ok(runs.some(({ status, mode }) => status === "failed" && mode === "simulate"));
+  assert.deepEqual(await recentRuns(db, "route-beta"), []);
+  const summary = (await request("f")).body.user.entities[0].deliverySummary;
+  assert.deepEqual(summary.map(({ kind, channel, status, count }) => [kind, channel, status, count]), [
+    ["escalation", "email", "simulated", 1], ["escalation", "sms", "suppressed", 1],
+  ]);
+  assert.equal((await request("0")).body.user.entities[0].deliverySummary, undefined);
   assert.deepEqual((await request("0")).body.workspace.inbox[0].deliveries,
     [{ channel: "email", status: "simulated" }, { channel: "sms", status: "suppressed" }]);
   assert.equal((await request("0")).body.data.leave[0].reviewAllowed, false);

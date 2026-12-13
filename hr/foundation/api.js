@@ -137,6 +137,7 @@ async function manageSettings(tx, claims, context, body) {
       WHERE tenant_id=? AND entity_id=? ORDER BY revision DESC LIMIT 1`, [tenantId, id]);
     entities.push({
       id, name, modules, latestChange, branding, notificationChannels: await notifications.policy(tx, tenantId, id),
+      deliverySummary: await notifications.deliverySummary(tx, tenantId, id),
       approvalRoutes, finalApprovalRoutes, approvalHours, escalationReviewer, reviewers: await routing.reviewers(tx, tenantId, id),
     });
     data.companies.push({ id, company: name });

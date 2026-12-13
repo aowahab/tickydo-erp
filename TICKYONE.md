@@ -15,3 +15,4 @@
 - [P1 approval deadlines and overdue Inbox](docs/p1/approval-deadlines.md)
 - [P1 overdue approval escalation](docs/p1/approval-escalation.md)
 - [P1 escalation delivery queue](docs/p1/escalation-delivery.md)
+- [P1 delivery monitor and local recurring job](docs/p1/delivery-operations.md)

@@ -14,6 +14,7 @@ const MIGRATIONS = [
   { id: "008-approval-deadlines", statements: require("./migrations/008-approval-deadlines") },
   { id: "009-approval-escalation", statements: require("./migrations/009-approval-escalation") },
   { id: "010-escalation-delivery", statements: require("./migrations/010-escalation-delivery") },
+  { id: "011-notification-runs", statements: require("./migrations/011-notification-runs") },
 ];
 let ready;
 
@@ -37,7 +38,7 @@ function database() {
       if (!dsn && (!file || process.env.VERCEL || process.env.NODE_ENV === "production")) {
         throw new AppError(503, "Tenant HR storage is not configured.");
       }
-      const db = dsn ? openPg(dsn) : openSqlite(file);
+      const db = dsn ? openPg(dsn) : openSqlite(file, { busyTimeout: 1500 });
       try {
         await migrate(db);
         return db;

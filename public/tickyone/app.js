@@ -223,7 +223,8 @@ async function save(action, values) {
       const record = next[list].find(({ id }) => id === values.id);
       const channels = demoChosen(values.company);
       if (channels.length && record.status !== "Pending") demoDeliveries.set(TickyWorkspace.noticeId(list, record), {
-        company: values.company, module, deliveries: channels.map((channel) => ({ channel, status: "queued" })),
+        company: values.company, module,
+        deliveries: channels.map((channel) => ({ channel, status: "queued", createdAt: new Date().toISOString() })),
       });
     }
     sessionStorage.setItem(key, JSON.stringify(next));
@@ -570,6 +571,38 @@ function notificationPreferences() {
   }
 }
 
+function demoDeliverySummary(name) {
+  const groups = new Map();
+  for (const job of demoDeliveries.values()) {
+    if (job.company !== name) continue;
+    const kind = job.recipient ? "escalation" : "decision";
+    for (const { channel, status, createdAt } of job.deliveries) {
+      const key = [kind, channel, status].join(":");
+      const group = groups.get(key) || { kind, channel, status, count: 0, firstQueuedAt: createdAt };
+      group.count++;
+      if (createdAt < group.firstQueuedAt) group.firstQueuedAt = createdAt;
+      groups.set(key, group);
+    }
+  }
+  return [...groups.values()].sort((left, right) =>
+    [left.kind, left.channel, left.status].join(":").localeCompare([right.kind, right.channel, right.status].join(":")));
+}
+
+function deliveryMonitor() {
+  const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
+    name, deliverySummary: demoDeliverySummary(name),
+  }));
+  for (const { name, deliverySummary } of entities) {
+    if (company && company !== name) continue;
+    view.append(table(name, ["Type", "Channel", "Status", "Jobs", "Oldest queued (Dhaka)"],
+      deliverySummary.map(({ kind, channel, status, count, firstQueuedAt }) => [
+        kind === "escalation" ? "Escalation" : "Decision", channelLabels[channel],
+        status[0].toUpperCase() + status.slice(1), count,
+        status === "queued" && firstQueuedAt ? deadlineFormat.format(new Date(firstQueuedAt)) : "—",
+      ])));
+  }
+}
+
 function render() {
   const admin = user.role === "module-admin";
   const demoSettings = user.role === "demo";
@@ -589,7 +622,7 @@ function render() {
     .filter(({ id }) => !scopedApps || companiesInView.some((name) => enabled(id, name)));
   const fullCompanyView = allCompanies.filter((name) => !company || name === company)
     .every((name) => TickyWorkspace.ids.every((id) => enabled(id, name)));
-  const navigation = admin ? { ADMINISTRATION: ["Module settings", "Approval routing"] }
+  const navigation = admin ? { ADMINISTRATION: ["Module settings", "Approval routing", "Delivery monitor"] }
     : scopedApps
     ? {
         WORKSPACE: ["Apps", "Inbox", ...(user.role === "employee" ? ["Self-service"] : []), ...(demoSettings ? ["Module settings"] : [])],
@@ -600,7 +633,7 @@ function render() {
       ? { PERSONAL: ["Apps", "Inbox", "Self-service", "Leave", "Attendance", "Payslips", "Training", "Performance"] }
       : { WORKSPACE: ["Apps", "Inbox", ...(demoSettings ? ["Module settings"] : [])], ...groups };
   if (canSetNotifications) navigation.WORKSPACE.push("Notifications");
-  if (demoSettings) navigation.WORKSPACE.push("Approval routing");
+  if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor");
   if (!Object.values(navigation).flat().includes(page)) page = admin ? "Module settings" : "Apps";
   const nav = $("nav");
   nav.replaceChildren();
@@ -691,7 +724,7 @@ function render() {
             const job = demoDeliveries.get(item.id) || { company: item.company, recipient: reviewer.id, deliveries: [] };
             for (const channel of demoChosen(item.company, reviewer.id)) {
               if (job.deliveries.some((delivery) => delivery.channel === channel)) continue;
-              job.deliveries.push({ channel, status: "queued" });
+              job.deliveries.push({ channel, status: "queued", createdAt: new Date().toISOString() });
               queued++;
             }
             if (job.deliveries.length) demoDeliveries.set(item.id, job);
@@ -703,6 +736,8 @@ function render() {
     approvalSettings();
   } else if (page === "Notifications") {
     notificationPreferences();
+  } else if (page === "Delivery monitor") {
+    deliveryMonitor();
   } else if (page === "Apps") {
     view.append(apps.length ? box("app-grid", apps.map(({ name, pages }) => {
       const links = pages.map((destination) => btn(destination, () => go(destination)));
