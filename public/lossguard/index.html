@@ -18,21 +18,25 @@
       <a href="#cases" data-section="cases"><span aria-hidden="true">▤</span>Case queue</a>
       <a href="#imports" data-section="imports"><span aria-hidden="true">↑</span>Imports</a>
     </nav>
+    <details class="workspace-menu" id="workspace-menu">
+      <summary>Workspace</summary>
+      <div class="workspace-menu-panel">
+        <a href="/lossguard/enterprise">Group workspace</a>
+        <button id="switch" type="button" disabled>Open workspace</button>
+        <button id="demo-sign-in" type="button" hidden>Sign in to demo</button>
+      </div>
+    </details>
   </aside>
 
   <div class="workspace">
-    <header class="topbar">
-      <div class="top-actions">
-        <span id="mode" class="mode">Loading</span>
-        <a class="button secondary" href="/lossguard/enterprise">Group workspace</a>
-        <button class="button secondary" id="switch" type="button" disabled>Open workspace</button>
-        <button class="button primary" id="demo-sign-in" type="button" hidden>Sign in to demo</button>
-      </div>
-    </header>
     <main id="main" tabindex="-1">
       <section id="overview" aria-labelledby="overview-title">
         <header class="intro">
-          <div><h1 id="overview-title">Loss overview</h1><p>Find, investigate and recover financial leakage.</p><p id="sample-workspace" hidden>Totals include fictional sample cases.</p></div>
+          <div>
+            <h1 id="overview-title">Loss overview</h1>
+            <p id="mode" hidden>Fictional sample data</p>
+            <p id="sample-workspace" hidden>Totals include fictional sample cases.</p>
+          </div>
           <button class="button primary" data-import type="button"><span aria-hidden="true">↑</span> Import data</button>
         </header>
         <div class="metrics" id="metrics" aria-label="Exposure metrics" aria-live="polite"></div>

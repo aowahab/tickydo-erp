@@ -144,9 +144,9 @@ function showImports() {
 function render(data, demo) {
   state.data = data;
   state.demo = demo;
-  $('#mode').textContent = demo ? (state.sandbox ? 'Demo workspace' : 'Demo · fictional data') : 'Private workspace';
+  $('#mode').textContent = state.sandbox ? 'Fictional sample data · demo session' : 'Fictional sample data';
+  $('#mode').hidden = !demo;
   $('#sample-workspace').hidden = demo || !data.cases.some((item) => item.sample);
-  $('#mode').classList.toggle('private', !demo);
   $('#switch').textContent = demo ? 'Open workspace' : 'View demo';
   $('#switch').disabled = false;
   const demoButton = $('#demo-sign-in');
@@ -374,6 +374,23 @@ for (const button of document.querySelectorAll('[data-import]')) button.addEvent
 for (const button of document.querySelectorAll('[data-close]')) button.addEventListener('click', () => button.closest('dialog').close());
 $('#template').addEventListener('click', () => download(state.example.template, 'lossguard-template.csv'));
 $('#sample').addEventListener('click', () => download(state.example.csv, 'lossguard-sample.csv'));
+const workspaceMenu = $('#workspace-menu');
+const workspaceSummary = workspaceMenu.querySelector('summary');
+workspaceMenu.addEventListener('click', (event) => {
+  if (event.target.closest('.workspace-menu-panel button')) {
+    workspaceMenu.open = false;
+    workspaceSummary.focus({ preventScroll: true });
+  }
+});
+document.addEventListener('click', (event) => {
+  if (workspaceMenu.open && !workspaceMenu.contains(event.target)) workspaceMenu.open = false;
+});
+workspaceMenu.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && workspaceMenu.open) {
+    workspaceMenu.open = false;
+    workspaceSummary.focus({ preventScroll: true });
+  }
+});
 $('#switch').addEventListener('click', () => {
   if (state.demo) {
     void openWorkspace();
