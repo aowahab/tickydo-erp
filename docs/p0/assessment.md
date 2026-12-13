@@ -53,3 +53,9 @@ Start with E01/E03/E04/E05. Define immutable tenant, entity, site, department, s
 |Commercial owner|Validate pricing, support costs, target dates and acceptance. Financial illustrations in F are hypothetical.|
 
 No requirement is closed by this report. Record reviewed test evidence and the owner's decision before marking a phase complete.
+
+## Follow-up source discovery | 13 December 2026
+
+A read-only review identified two candidate implementations outside the TickyOne checkout. The staff-meal application contains an authenticated lunch API, a versioned database schema, settings, reports and an audit path. A second workplace prototype contains a seat board with booking and cancellation behavior and a browser-local store. The second prototype is evidence of the interface and workflow rules, while shared deployment and concurrency behavior remain unverified.
+
+Keep lunch and seat migration separate from the new Notices, Directory, and Meeting rooms apps. Confirm the authoritative version for each workflow and obtain a synthetic fixture or approved redacted export before reconciliation. The [legacy parity checklist](legacy-parity.md) records the source questions and the tests needed. No source or user data was moved into TickyOne.

@@ -5,6 +5,7 @@
 - [P0 assessment and evidence](docs/p0/assessment.md)
 - [Requirement traceability](docs/p0/matrix.md)
 - [Current pilot operating notes](docs/p0/pilot.md)
+- [Current pilot review and release gaps](docs/pilot-review.md)
 - [P1 foundation increment and local verification](docs/p1/foundation.md)
 - [P1 app launcher and approval inbox](docs/p1/workspace.md)
 - [P1 company app administration](docs/p1/module-admin.md)

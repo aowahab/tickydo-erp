@@ -1,0 +1,78 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { createHash } = require("node:crypto");
+const { openSqlite } = require("../lib/db");
+const { database } = require("../hr/foundation/store");
+const handle = require("../hr/service");
+const HR = require("../public/tickyone/model");
+
+const baseline = [
+  "001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding",
+  "006-approval-routing", "007-final-approval", "008-approval-deadlines", "009-approval-escalation",
+];
+
+async function oldFixture(file) {
+  const db = openSqlite(file);
+  try {
+    await db.tx(async (tx) => {
+      await tx.run("CREATE TABLE tickyone_migration (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)");
+      for (const id of baseline) {
+        for (const sql of require("../hr/foundation/migrations/" + id)) await tx.run(sql);
+        await tx.run("INSERT INTO tickyone_migration (id,applied_at) VALUES (?,?)", [id, "2026-01-01T00:00:00.000Z"]);
+      }
+      await tx.run("INSERT INTO tickyone_tenant (id,name) VALUES ('older','Older Fictional Group')");
+      await tx.run("INSERT INTO tickyone_entity (tenant_id,id,name) VALUES ('older','company','Fictional company')");
+      await tx.run("INSERT INTO tickyone_subject (tenant_id,id,name,enabled) VALUES ('older','operator','Original operator',1)");
+      await tx.run(`INSERT INTO tickyone_grant (tenant_id,subject_id,entity_id,role)
+        VALUES ('older','operator','company','hr')`);
+      const content = HR.empty();
+      content.staff.push({
+        id: "staff", company: "company", code: "SAMPLE", name: "Original Fictional Staff", status: "Active",
+        salary: 10000, role: "Clerk", site: "Original site", department: "Original department",
+      });
+      await tx.run(`INSERT INTO tickyone_company_workspace (tenant_id,entity_id,revision,content)
+        VALUES ('older','company',7,?)`, [JSON.stringify(content)]);
+      await tx.run(`INSERT INTO tickyone_notification_outbox
+        (tenant_id,entity_id,subject_id,notice_id,module,employee_id,channel,status,created_at)
+        VALUES ('older','company','operator','pay:sample:Released','payroll','staff','email','queued','2026-01-01T00:00:00.000Z')`);
+    });
+  } finally {
+    await db.close();
+  }
+}
+
+test("upgrading an existing P1 SQLite database preserves its records, access, and queue state", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "tickyone-upgrade-"));
+  const file = path.join(directory, "existing.sqlite");
+  let db;
+  try {
+    await oldFixture(file);
+    process.env.HR_TENANT_SQLITE_FILE = file;
+    delete process.env.HR_TENANT_DSN;
+    delete process.env.VERCEL;
+    const authorization = "Bearer " + "a".repeat(64);
+    process.env.HR_TENANT_ACCESS = JSON.stringify({
+      [createHash("sha256").update(authorization).digest("hex")]: { tenantId: "older", subjectId: "operator", role: "hr" },
+    });
+    db = await database();
+    const migrations = await db.all("SELECT id,applied_at FROM tickyone_migration ORDER BY id");
+    assert.deepEqual(migrations.slice(0, baseline.length).map(({ id }) => id), baseline);
+    assert.ok(migrations.slice(0, baseline.length).every(({ applied_at }) => applied_at === "2026-01-01T00:00:00.000Z"));
+    assert.ok(migrations.some(({ id }) => id === "018-notice-assistant"));
+    const queue = await db.get("SELECT kind,status,notice_id FROM tickyone_notification_outbox WHERE tenant_id='older'");
+    assert.deepEqual({ ...queue }, { kind: "decision", status: "queued", notice_id: "pay:sample:Released" });
+    const response = await handle({ method: "POST", headers: { authorization, "content-type": "application/json" }, body: {} });
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body.revision, { company: 7 });
+    assert.deepEqual(response.body.data.staff.map(({ name, salary }) => [name, salary]), [["Original Fictional Staff", 10000]]);
+    assert.equal(response.body.workspace.apps.some(({ id }) => ["notices", "rooms", "links", "directory"].includes(id)), false);
+  } finally {
+    await db?.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
