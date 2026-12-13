@@ -26,7 +26,7 @@ function select(values, value) {
   if (value != null) s.value = value;
   return s;
 }
-const money = (x) => "৳" + x.toLocaleString("en-IN");
+const money = (x) => x == null ? "—" : "৳" + x.toLocaleString("en-IN");
 const today = new Date().toLocaleDateString("sv-SE", {
   timeZone: "Asia/Dhaka",
 });
@@ -110,11 +110,15 @@ let db = JSON.parse(sessionStorage.getItem(key)) || seed(),
   user = demo,
   token = "",
   revision,
+  workspace,
   company = "",
   page = "Overview",
   search = "";
 const dialog = $("dialog"),
   view = $("section");
+const sandboxRead = new Set();
+const enabled = (module, entity) =>
+  !workspace || user.entities.some(({ name, modules }) => name === entity && modules.includes(module));
 const rows = (k) => db[k].filter((x) => !company || x.company === company);
 const person = (id) => db.staff.find((x) => x.id === id);
 const identity = (s) => s.code + " · " + s.name;
@@ -131,11 +135,12 @@ async function request(secret, body) {
   });
   const result = await res.json();
   if (!res.ok) throw Error(result.error);
-  ({ data: db, user, revision } = result);
+  ({ data: db, user, revision, workspace } = result);
   token = secret;
 }
 async function save(action, values) {
-  if (token) await request(token, { action, values, revision });
+  if (action === "inbox-read" && !workspace) sandboxRead.add(values.id);
+  else if (token) await request(token, { action, values, revision });
   else {
     const next = structuredClone(db);
     HR.apply(
@@ -215,6 +220,7 @@ function modal(title, fields, submit, summary = "") {
 const companies = () => rows("companies").map((c) => c.company);
 const active = () => rows("staff").filter((s) => s.status === "Active");
 function edit(label, action, fields = [], record = null, employee = false) {
+  const permitted = (entity) => enabled(TickyWorkspace.moduleFor(action), entity);
   const extra = record
     ? []
     : employee
@@ -222,10 +228,10 @@ function edit(label, action, fields = [], record = null, employee = false) {
           [
             "employee",
             "Employee",
-            active().map((s) => [s.id, identity(s) + " · " + s.company]),
+            active().filter((s) => permitted(s.company)).map((s) => [s.id, identity(s) + " · " + s.company]),
           ],
         ]
-      : [["company", "Company", companies()]];
+      : [["company", "Company", companies().filter(permitted)]];
   const formFields = user.tenant && action === "staff"
     ? fields.map(([name, caption, ...rest]) => ["site", "department"].includes(name) ? [name, caption, []] : [name, caption, ...rest])
     : fields;
@@ -329,30 +335,35 @@ function slip(p) {
   dialog.showModal();
 }
 function render() {
+  const apps = (workspace?.apps || TickyWorkspace.catalogue(user.role, TickyWorkspace.ids))
+    .filter(({ id }) => !company || enabled(id, company));
+  const fullCompanyView = workspace && user.entities
+    .filter(({ name }) => !company || name === company)
+    .every(({ modules }) => TickyWorkspace.ids.every((id) => modules.includes(id)));
+  const navigation = workspace
+    ? {
+        WORKSPACE: ["Apps", "Inbox", ...(user.role === "employee" ? ["Self-service"] : [])],
+        GROUP: user.role !== "employee" && fullCompanyView ? ["Overview", "Companies", "Self-service"] : [],
+        APPS: apps.flatMap(({ pages }) => pages),
+      }
+    : user.role === "employee"
+      ? { PERSONAL: ["Apps", "Inbox", "Self-service", "Leave", "Attendance", "Payslips", "Training", "Performance"] }
+      : { WORKSPACE: ["Apps", "Inbox"], ...groups };
+  if (!Object.values(navigation).flat().includes(page)) page = "Apps";
   const nav = $("nav");
   nav.replaceChildren();
-  for (const [group, pages] of Object.entries(
-    user.role === "employee"
-      ? {
-          PERSONAL: [
-            "Self-service",
-            "Leave",
-            "Attendance",
-            "Payslips",
-            "Training",
-            "Performance",
-          ],
-        }
-      : groups,
-  ))
+  for (const [group, pages] of Object.entries(navigation)) {
+    if (!pages.length) continue;
     nav.append(
       el("small", group),
       ...pages.map((p) => btn(p, () => go(p), page === p ? "active" : "")),
     );
+  }
   nav
     .querySelector(".active")
-    .scrollIntoView({ block: "nearest", inline: "nearest" });
-  const filter = select([["", "All companies"], ...companies()], company);
+    ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  const allCompanies = db.companies.map((entry) => entry.company);
+  const filter = select([["", "All companies"], ...allCompanies], company);
   filter.setAttribute("aria-label", "Company filter");
   filter.onchange = () => {
     company = filter.value;
@@ -372,6 +383,7 @@ function render() {
           btn("Refresh", async () => {
             try {
               await request(token, {});
+              if (!db.companies.some((entry) => entry.company === company)) company = "";
               render();
             } catch (e) {
               alert(e.message);
@@ -386,12 +398,13 @@ function render() {
             async (v) => {
               await request(v.secret, {});
               company = "";
-              page = user.role === "employee" ? "Self-service" : "Overview";
+              page = user.role === "employee" ? "Self-service" : workspace ? "Apps" : "Overview";
             },
           ),
         ),
   );
   const tools = box("actions");
+  if (page !== "Apps") tools.append(btn("Back to Apps", () => go("Apps")));
   view.replaceChildren(box("line", el("h1", page), tools));
   const add = (...args) => {
     if (canWrite() || (user.role === "employee" && args[1] === "leave"))
@@ -399,14 +412,43 @@ function render() {
   };
   const action = (label, key, r, fields = []) =>
     btn(label, () => edit(label, key, fields, r));
-  const staff = rows("staff");
+  const currentApp = apps.find(({ pages }) => pages.includes(page));
+  const staff = rows("staff").filter((s) => !currentApp || enabled(currentApp.id, s.company));
   const pending = (k) => rows(k).filter((r) => r.status === "Pending");
   const sum = (all, k) => all.reduce((n, r) => n + r[k], 0);
   const who = (r) => identity(person(r.employee));
   const status = (r) => el("em", r.status);
   const list = (...args) => view.append(table(...args));
   const directory = page === "Employees";
-  if (page === "Self-service") {
+  if (page === "Apps") {
+    view.append(apps.length ? box("app-grid", apps.map(({ name, pages }) => {
+      const links = pages.map((destination) => btn(destination, () => go(destination)));
+      return el("article", pages.length > 1 || name !== pages[0] ? el("h2", name) : null, box("actions", links));
+    })) : el("article", el("p", "No apps available for this selection.")));
+  } else if (page === "Inbox") {
+    const items = (workspace?.inbox || TickyWorkspace.inbox(db, user))
+      .filter((item) => (!company || item.company === company) && !item.read && !sandboxRead.has(item.id))
+      .sort((a, b) => Number(Boolean(b.actions.length)) - Number(Boolean(a.actions.length)));
+    if (!items.length) view.append(el("article", el("p", "You're all caught up.")));
+    for (const item of items) {
+      const record = db[item.list].find(({ id, company }) => id === item.record && company === item.company);
+      const controls = item.actions.length
+        ? item.actions.map(([key, label]) => action(label, key, record))
+        : [btn("Mark read", async (event) => {
+          event.currentTarget.disabled = true;
+          const button = event.currentTarget;
+          try {
+            await save("inbox-read", { id: item.id, company: item.company });
+            render();
+          } catch (error) {
+            alert(error.message);
+            button.disabled = false;
+          }
+        })];
+      view.append(el("article", box("line", el("h2", item.title), el("em", item.status)),
+        el("p", [item.employee, item.company, item.detail].join(" · ")), box("actions", controls)));
+    }
+  } else if (page === "Self-service") {
     const pick = select(
       staff.map((s) => [s.id, identity(s) + " · " + s.company]),
     );
@@ -437,10 +479,10 @@ function render() {
         ),
         "days",
       );
-      card.append(
+      if (enabled("leave", s.company)) card.append(
         el("p", "Available leave · " + (s.allowance - used) + " calendar days"),
       );
-      if (s.status === "Active" && user.role !== "reviewer")
+      if (s.status === "Active" && user.role !== "reviewer" && enabled("leave", s.company))
         card.append(
           btn("Request leave", () =>
             modal(
@@ -457,18 +499,18 @@ function render() {
         );
       body.replaceChildren(
         card,
-        table(
+        ...(enabled("leave", s.company) ? [table(
           "My leave",
           ["From", "Through", "Status"],
           own("leave").map((l) => [l.start, l.end, status(l)]),
-        ),
-        table(
+        )] : []),
+        ...(enabled("payroll", s.company) ? [table(
           "My payslips",
           ["Period", "Net", "Document"],
           own("pay")
             .filter((p) => p.status === "Released")
             .map((p) => [p.month, money(p.net), btn("Payslip", () => slip(p))]),
-        ),
+        )] : []),
       );
     }
     pick.onchange = profile;
@@ -692,7 +734,7 @@ function render() {
               ? action("Review", "score", r, [
                   ["score", "Human score / 100", "number"],
                 ])
-              : r.status === "Reviewed"
+              : r.status === "Reviewed" && enabled("people", r.company)
                 ? action("Onboard", "staff", r, staffFields)
                 : null,
       ]),
@@ -763,7 +805,7 @@ function render() {
     list(
       "Calendar year · " + today.slice(0, 4),
       ["Employee", "Entitlement", "Available after reservations"],
-      active().map((s) => [
+      staff.filter((s) => s.status === "Active").map((s) => [
         identity(s),
         s.allowance,
         s.allowance -

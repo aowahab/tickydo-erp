@@ -50,7 +50,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
 
   const db = await database();
   await provision(db, { tenants: [alpha, beta] });
-  assert.deepEqual((await db.all("SELECT id FROM tickyone_migration")).map(({ id }) => id), ["001-organization"]);
+  assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id), ["001-organization", "002-workspace"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -86,6 +86,11 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   const draft = pay.body.data.pay[0];
   assert.equal(draft.authorId, "operator");
   assert.equal(draft.net, 49600);
+  const queue = (await request("c")).body.workspace.inbox;
+  assert.deepEqual(queue.map(({ record, company, actions }) => ({ record, company, actions })),
+    [{ record: draft.id, company: "Shared Company", actions: [["release", "Release"]] }]);
+  assert.equal((await request("d")).body.workspace.inbox.length, 0);
+  assert.equal((await action("c", null, "inbox-read", { company: "Shared Company", id: queue[0].id })).status, 404);
 
   await provision(db, { tenants: [{ ...alpha, entities: [], subjects: [
     { ...alpha.subjects[0], name: "Renamed operator" },
@@ -98,6 +103,16 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   assert.equal(checked.status, 200);
   assert.equal(checked.body.data.pay[0].reviewerId, "review");
   assert.equal(checked.body.data.pay[0].status, "Released");
+  assert.equal(checked.body.workspace.inbox.length, 0);
+  const [notice] = (await request("a")).body.workspace.inbox;
+  assert.deepEqual([notice.record, notice.status, notice.read], [draft.id, "Released", false]);
+  const mark = { company: "Shared Company", id: notice.id };
+  assert.equal((await action("b", null, "inbox-read", mark)).status, 404);
+  assert.equal((await action("c", null, "inbox-read", mark)).status, 404);
+  assert.equal((await action("a", null, "inbox-read", { ...mark, company: "Retail Company" })).status, 404);
+  assert.equal((await action("a", null, "inbox-read", mark)).body.workspace.inbox[0].read, true);
+  assert.equal((await action("a", null, "inbox-read", mark)).status, 200);
+  assert.equal((await request("d")).body.workspace.inbox[0].read, true);
   const audit = checked.body.data.events.filter(({ action }) => ["pay", "release"].includes(action));
   assert.deepEqual(audit.map(({ subjectId }) => subjectId).sort(), ["operator", "review"]);
   assert.equal(audit.find(({ action }) => action === "pay").actor, "Original display");
@@ -105,9 +120,36 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   assert.deepEqual(self.data.staff.map(({ id }) => id), [personA.id]);
   assert.equal(self.data.pay[0].id, draft.id);
   assert.equal(self.data.events.length, 0);
+  assert.deepEqual(self.workspace.apps.map(({ id }) => id), ["attendance", "leave", "payroll", "development"]);
+  assert.equal(self.workspace.inbox.length, 0);
   const leave = { company: "Shared Company", employee: personA.id, start: "2026-12-01", end: "2026-12-01", reason: "Fictional request" };
   assert.equal((await action("e", self.revision, "leave", { ...leave, employee: viewB.data.staff[0].id })).status, 400);
-  assert.equal((await action("e", self.revision, "leave", leave)).status, 200);
+  const requested = await action("e", self.revision, "leave", leave);
+  assert.equal(requested.status, 200);
+  const [pendingLeave] = (await request("c")).body.workspace.inbox;
+  assert.equal(pendingLeave.list, "leave");
+  assert.equal((await action("c", requested.body.revision, "approve", { company: leave.company, id: pendingLeave.record })).status, 200);
+  const [leaveNotice] = (await request("e")).body.workspace.inbox;
+  assert.equal(leaveNotice.status, "Approved");
+  assert.deepEqual(leaveNotice.actions, []);
+  assert.equal((await action("e", null, "inbox-read", { company: leave.company, id: leaveNotice.id })).body.workspace.inbox[0].read, true);
+
+  await provision(db, { tenants: [{ ...alpha, entities: [{ ...alpha.entities[0], modules: ["leave"] }], subjects: [] }] });
+  const scoped = (await request("a")).body;
+  const restricted = scoped.user.entities.find(({ id }) => id === "shared");
+  assert.deepEqual(restricted.modules, ["leave"]);
+  assert.ok(scoped.workspace.apps.some(({ id }) => id === "payroll"));
+  assert.equal(scoped.data.pay.length, 0);
+  assert.equal(scoped.data.events.some(({ company }) => company === "Shared Company"), false);
+  const restrictedPerson = scoped.data.staff.find(({ id }) => id === personA.id);
+  assert.deepEqual([restrictedPerson.salary, restrictedPerson.documents, restrictedPerson.allowance], [undefined, undefined, 15]);
+  assert.equal((await action("a", scoped.revision, "pay", { company: "Shared Company", employee: personA.id })).status, 403);
+  assert.equal((await request("d")).body.workspace.apps.some(({ id }) => id === "payroll"), false);
+  await provision(db, { tenants: [{ ...alpha, entities: [alpha.entities[0]], subjects: [] }] });
+  assert.deepEqual((await request("e")).body.user.entities[0].modules, ["leave"]);
+  await provision(db, { tenants: [{ ...alpha, entities: [{ ...alpha.entities[0], modules: [] }], subjects: [] }] });
+  assert.deepEqual((await request("e")).body.workspace, { apps: [], inbox: [] });
+  await assert.rejects(provision(db, { tenants: [{ ...beta, entities: [{ ...beta.entities[0], modules: ["unknown"] }], subjects: [] }] }), /workspace module/i);
 
   await assert.rejects(provision(db, { tenants: [{ ...beta, entities: [], subjects: [
     subject("self", "Invalid cross-tenant binding", [{ entityId: "shared", role: "employee", employeeId: personA.id }]),

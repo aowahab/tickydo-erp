@@ -1,6 +1,7 @@
 "use strict";
 
 const HR = require("../../public/tickyone/model");
+const { ids: moduleIds } = require("../../public/tickyone/workspace");
 const { roleIsValid, validId } = require("./policy");
 
 function id(value, description) {
@@ -24,6 +25,15 @@ async function organization(tx, tenant, entity) {
     ON CONFLICT (tenant_id,id) DO UPDATE SET name=excluded.name`, [tenant, entityId, label(entity.name)]);
   await tx.run(`INSERT INTO tickyone_company_workspace (tenant_id,entity_id,revision,content) VALUES (?,?,0,?)
     ON CONFLICT (tenant_id,entity_id) DO NOTHING`, [tenant, entityId, JSON.stringify(HR.empty())]);
+  if (entity.modules !== undefined) {
+    const modules = list(entity.modules, "modules");
+    if (modules.some((id) => !moduleIds.includes(id)) || new Set(modules).size !== modules.length) {
+      throw new Error("Invalid or duplicate workspace module");
+    }
+    await tx.run(`INSERT INTO tickyone_module_selection (tenant_id,entity_id,modules) VALUES (?,?,?)
+      ON CONFLICT (tenant_id,entity_id) DO UPDATE SET modules=excluded.modules`,
+    [tenant, entityId, JSON.stringify(modules)]);
+  }
   for (const site of list(entity.sites, "sites")) {
     const siteId = id(site.id, "site");
     await tx.run(`INSERT INTO tickyone_site (tenant_id,entity_id,id,name) VALUES (?,?,?,?)

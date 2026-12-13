@@ -1,0 +1,68 @@
+"use strict";
+const TickyWorkspace = (() => {
+  const APPS = [
+    { id: "people", name: "People", pages: ["Employees", "Onboarding"], employee: [], actions: ["staff", "activate"], data: [] },
+    { id: "recruitment", name: "Recruitment", pages: ["Recruitment", "Examinations"], employee: [], actions: ["hire", "answer", "score"], data: ["hire"] },
+    { id: "attendance", name: "Attendance", pages: ["Attendance"], employee: ["Attendance"], actions: ["time"], data: ["time"] },
+    { id: "leave", name: "Leave", pages: ["Leave"], employee: ["Leave"], actions: ["leave", "approve", "reject"], data: ["leave"] },
+    { id: "payroll", name: "Payroll", pages: ["Payroll", "Payslips"], employee: ["Payslips"], actions: ["pay", "release"], data: ["pay"] },
+    { id: "development", name: "Development", pages: ["Training", "Performance"], employee: ["Training", "Performance"], actions: ["learn", "complete", "goals", "appraise"], data: ["learn", "goals"] },
+    { id: "exits", name: "Exits", pages: ["Exits"], employee: [], actions: ["exit", "settle"], data: ["exit"] },
+    { id: "audit", name: "Audit", pages: ["Audit"], employee: [], actions: [], data: ["events"] },
+  ];
+  const ids = APPS.map(({ id }) => id);
+  const moduleFor = (action) => APPS.find(({ actions }) => actions.includes(action))?.id;
+  function catalogue(role, enabled) {
+    return APPS.filter(({ id }) => enabled.includes(id)).flatMap(({ id, name, pages, employee }) => {
+      const accessible = role === "employee" ? employee : pages;
+      return accessible.length ? [{ id, name, pages: accessible }] : [];
+    });
+  }
+
+  function project(data, enabled, role) {
+    const sets = new Set(APPS.filter(({ id }) => enabled.includes(id)).flatMap(({ data }) => data));
+    const people = enabled.includes("people");
+    const pay = enabled.includes("payroll");
+    const leave = enabled.includes("leave");
+    const hasStaff = role === "employee" || ["people", "attendance", "leave", "payroll", "development", "exits"]
+      .some((id) => enabled.includes(id));
+    return {
+      ...Object.fromEntries(Object.entries(data).map(([key, rows]) => [key, sets.has(key) ? rows : []])),
+      companies: data.companies,
+      staff: (hasStaff ? data.staff : []).map(({ documents, salary, rate, allowance, ...record }) => ({
+        ...record,
+        ...(people ? { documents } : {}),
+        ...(people || pay ? { salary, rate } : {}),
+        ...(people || leave ? { allowance } : {}),
+      })),
+    };
+  }
+
+  const REVIEWS = [
+    { list: "leave", title: "Leave request", detail: (row) => row.start + " – " + row.end, actions: [["approve", "Approve"], ["reject", "Reject"]] },
+    { list: "pay", title: "Payroll", detail: (row) => row.month, actions: [["release", "Release"]] },
+    { list: "exit", title: "Exit clearance", detail: (row) => row.end, actions: [["settle", "Settle"]] },
+  ];
+
+  function inbox(data, user) {
+    const review = ["reviewer", "demo"].includes(user.role);
+    const employees = new Map(data.staff.map((person) => [person.id, person]));
+    return REVIEWS.flatMap(({ list, title, detail, actions }) => data[list].flatMap((row) => {
+      const own = user.subjectId && row.authorId ? user.subjectId === row.authorId : user.name === row.author;
+      const person = employees.get(row.employee);
+      if (person?.company !== row.company) return [];
+      const actionable = row.status === "Pending" && review && (!own || user.role === "demo");
+      const personal = user.role === "employee" && list === "leave";
+      const decision = row.status !== "Pending" && (own || personal || user.role === "demo");
+      if (!actionable && !decision) return [];
+      return [{
+        id: [list, row.id, row.status].join(":"), list, title, detail: detail(row),
+        employee: person.code + " · " + person.name, company: row.company,
+        record: row.id, status: row.status, actions: actionable ? actions : [],
+      }];
+    }));
+  }
+
+  return { ids, moduleFor, catalogue, project, inbox };
+})();
+if (typeof module !== "undefined") module.exports = TickyWorkspace;

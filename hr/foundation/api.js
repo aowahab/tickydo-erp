@@ -1,6 +1,7 @@
 "use strict";
 
 const HR = require("../../public/tickyone/model");
+const workspaceApps = require("../../public/tickyone/workspace");
 const { AppError } = require("../../lib/errors");
 const { database } = require("./store");
 const { verifyKey } = require("./policy");
@@ -14,11 +15,15 @@ async function access(tx, claims, kind) {
   if (!tenant) throw new AppError(403, "Access denied.");
   const actor = await tx.get("SELECT name FROM tickyone_subject WHERE tenant_id=? AND id=? AND enabled=1", [tenantId, subjectId]);
   if (!actor) throw new AppError(403, "Access denied.");
-  const workspaces = await tx.all(`SELECT e.id,e.name,w.revision,w.content,g.employee_id
+  const workspaces = await tx.all(`SELECT e.id,e.name,w.revision,w.content,g.employee_id,m.modules
     FROM tickyone_grant g JOIN tickyone_entity e ON e.tenant_id=g.tenant_id AND e.id=g.entity_id
     JOIN tickyone_company_workspace w ON w.tenant_id=e.tenant_id AND w.entity_id=e.id
+    LEFT JOIN tickyone_module_selection m ON m.tenant_id=e.tenant_id AND m.entity_id=e.id
     WHERE g.tenant_id=? AND g.subject_id=? AND g.role=? ORDER BY e.name,e.id`, [tenantId, subjectId, role]);
   if (!workspaces.length) throw new AppError(403, "Access denied.");
+  for (const workspace of workspaces) {
+    workspace.modules = workspace.modules === null ? workspaceApps.ids : JSON.parse(workspace.modules);
+  }
   return { tenant, actor, workspaces };
 }
 
@@ -51,27 +56,47 @@ async function scopedAudit(tx, tenant, entity) {
     FROM tickyone_audit WHERE tenant_id=? AND entity_id=? ORDER BY at DESC,id DESC LIMIT 100`, [tenant, entity]);
 }
 
+function scopedData(claims, context, workspace) {
+  const actor = actorFor(claims, context.actor.name, workspace);
+  return workspaceApps.project(HR.visible(contentFor(workspace), actor), workspace.modules, claims.role);
+}
+
+function inboxItems(claims, context, workspace, data = scopedData(claims, context, workspace)) {
+  return workspaceApps.inbox(data, actorFor(claims, context.actor.name, workspace));
+}
+
 async function read(tx, claims, context) {
   const data = HR.empty();
   const entities = [];
+  const inbox = [];
   for (const workspace of context.workspaces) {
-    const actor = actorFor(claims, context.actor.name, workspace);
-    const scoped = HR.visible(contentFor(workspace), actor);
+    const scoped = scopedData(claims, context, workspace);
     for (const [type, records] of Object.entries(scoped)) {
       data[type].push(...records.map((record) => ({ ...record, company: workspace.name })));
     }
-    if (claims.role !== "employee") {
+    if (claims.role !== "employee" && workspace.modules.includes("audit")) {
       const audit = await scopedAudit(tx, claims.tenantId, workspace.id);
       data.events.push(...audit.map((record) => ({ ...record, company: workspace.name })));
     }
-    entities.push({ id: workspace.id, name: workspace.name, sites: await locations(tx, claims.tenantId, workspace.id, claims.role) });
+    const items = inboxItems(claims, context, workspace, scoped);
+    if (items.length) {
+      const seen = await tx.all("SELECT item_id FROM tickyone_inbox_read WHERE tenant_id=? AND entity_id=? AND subject_id=?",
+        [claims.tenantId, workspace.id, claims.subjectId]);
+      const readIds = new Set(seen.map(({ item_id }) => item_id));
+      inbox.push(...items.map((item) => ({ ...item, company: workspace.name, read: readIds.has(item.id) })));
+    }
+    entities.push({
+      id: workspace.id, name: workspace.name, modules: workspace.modules,
+      sites: await locations(tx, claims.tenantId, workspace.id, claims.role),
+    });
   }
   data.events.sort((a, b) => b.at.localeCompare(a.at));
   const user = {
     name: context.actor.name, role: claims.role, tenant: context.tenant, subjectId: claims.subjectId,
     company: entities.length === 1 ? entities[0].name : null, entities,
   };
-  return { user, revision: Object.fromEntries(context.workspaces.map(({ id, revision }) => [id, revision])), data };
+  const apps = workspaceApps.catalogue(claims.role, entities.flatMap(({ modules }) => modules));
+  return { user, revision: Object.fromEntries(context.workspaces.map(({ id, revision }) => [id, revision])), data, workspace: { apps, inbox } };
 }
 
 async function write(tx, claims, context, body) {
@@ -79,6 +104,18 @@ async function write(tx, claims, context, body) {
   if (body.action === "company") throw new AppError(403, "Company setup requires the organization administrator.");
   const entity = context.workspaces.find(({ name }) => name === body.values.company);
   if (!entity) throw new AppError(403, "Company access denied.");
+  if (body.action === "inbox-read") {
+    const item = inboxItems(claims, context, entity).find(({ id, actions }) => id === body.values.id && !actions.length);
+    if (!item) throw new AppError(404, "Inbox notice unavailable.");
+    await tx.run(`INSERT INTO tickyone_inbox_read (tenant_id,entity_id,subject_id,item_id,read_at)
+      VALUES (?,?,?,?,?) ON CONFLICT (tenant_id,entity_id,subject_id,item_id) DO NOTHING`,
+    [claims.tenantId, entity.id, claims.subjectId, item.id, new Date().toISOString()]);
+    return;
+  }
+  if (!entity.modules.includes(workspaceApps.moduleFor(body.action)) ||
+      (body.action === "staff" && body.values.id && !entity.modules.includes("recruitment"))) {
+    throw new AppError(403, "App unavailable for this company.");
+  }
   if (!body.revision || !Object.hasOwn(body.revision, entity.id) || body.revision[entity.id] !== entity.revision) {
     throw new AppError(409, "Data changed. Refresh before retrying.");
   }

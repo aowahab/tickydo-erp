@@ -3,7 +3,10 @@
 const { openSqlite, openPg } = require("../../lib/db");
 const { AppError } = require("../../lib/errors");
 
-const MIGRATIONS = [{ id: "001-organization", statements: require("./migrations/001-organization") }];
+const MIGRATIONS = [
+  { id: "001-organization", statements: require("./migrations/001-organization") },
+  { id: "002-workspace", statements: require("./migrations/002-workspace") },
+];
 let ready;
 
 async function migrate(db) {

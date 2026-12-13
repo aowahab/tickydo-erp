@@ -130,6 +130,23 @@ dialog {
   flex: 1;
   min-width: min(300px, 100%);
 }
+.app-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr));
+}
+.app-grid article {
+  margin: 0;
+}
+article .line {
+  margin-bottom: 6px;
+}
+article .line h2 {
+  margin-bottom: 0;
+}
+article > p + .actions {
+  margin-top: 12px;
+}
 progress {
   accent-color: #16806d;
   width: 100%;
