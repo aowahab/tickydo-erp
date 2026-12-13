@@ -122,6 +122,12 @@ const demoChannels = new Map();
 const demoPreferences = new Map();
 const demoDeliveries = new Map();
 const demoBranding = new Map();
+const demoApprovalRoutes = new Map();
+const demoReviewers = [
+  { id: "sample-reviewer-a", name: "Sample reviewer A" },
+  { id: "sample-reviewer-b", name: "Sample reviewer B" },
+];
+let demoReviewer = demoReviewers[0];
 const defaultBranding = { displayName: "", theme: "standard" };
 const themeLabels = TickyWorkspace.themes;
 const channelLabels = TickyWorkspace.channels;
@@ -139,7 +145,13 @@ const rows = (k) => {
 };
 const person = (id) => db.staff.find((x) => x.id === id);
 const identity = (s) => s.code + " · " + s.name;
-const canReview = () => ["reviewer", "demo"].includes(user.role);
+function canReviewModule(module, entity) {
+  if (user.role === "demo") return TickyWorkspace.allowsReviewer(demoApprovalRoutes.get(entity) || {}, module, demoReviewer.id);
+  return user.role === "reviewer" && (!workspace ||
+    Boolean(user.entities.find(({ name }) => name === entity)?.reviewWorkflows?.includes(module)));
+}
+const canReview = (module, record) => canReviewModule(module, record.company) &&
+  (user.role === "demo" || !TickyWorkspace.isAuthor(user, record));
 const canWrite = () => ["hr", "demo"].includes(user.role);
 async function request(secret, body) {
   const res = await fetch("/api/tickyone", {
@@ -161,16 +173,17 @@ async function save(action, values) {
   else {
     const module = TickyWorkspace.moduleFor(action);
     if (module && !enabled(module, values.company)) throw Error("App unavailable for this company.");
+    const list = TickyWorkspace.reviewList(action);
+    if (list && !canReviewModule(module, values.company)) throw Error("This workflow is assigned to another reviewer.");
     const next = structuredClone(db);
     HR.apply(
       next,
-      ["approve", "reject", "release", "settle"].includes(action)
-        ? { ...demo, name: "Sandbox reviewer" }
+      list
+        ? { ...demo, name: demoReviewer.name, subjectId: demoReviewer.id }
         : demo,
       action,
       values,
     );
-    const list = TickyWorkspace.reviewList(action);
     if (list) {
       const record = next[list].find(({ id }) => id === values.id);
       const channels = demoChosen(values.company);
@@ -422,6 +435,36 @@ function editChannels(title, available, selected, submit, summary) {
     (fields) => submit(available.filter((id) => fields[id] === "on")), summary);
 }
 
+function approvalSettings() {
+  const workflows = Object.entries(TickyWorkspace.approvalWorkflows);
+  const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
+    id: name, name, approvalRoutes: demoApprovalRoutes.get(name) || {}, reviewers: demoReviewers,
+  }));
+  for (const { id, name, approvalRoutes, reviewers } of entities) {
+    if (company && company !== name) continue;
+    const names = new Map(reviewers.map((reviewer) => [reviewer.id, reviewer.name]));
+    const edit = btn("Edit routing", () => modal(
+      "Approval routing for " + name,
+      workflows.map(([module, title]) => {
+        const assigned = approvalRoutes[module] || "";
+        const options = [["", "Any company reviewer"], ...reviewers.map(({ id, name }) => [id, name + " · " + id])];
+        if (assigned && !names.has(assigned)) options.push([assigned, "Unavailable reviewer · " + assigned]);
+        return [module, title, options, assigned, true];
+      }),
+      async (routes) => {
+        if (token) await save("set-approval-routes", { entityId: id, routes });
+        else demoApprovalRoutes.set(name, routes);
+      },
+      "Routing applies to pending and future requests.",
+    ));
+    view.append(el("article", box("line", el("h2", name), edit),
+      ...workflows.map(([module, title]) => {
+        const assigned = approvalRoutes[module];
+        return el("p", title + " · " + (assigned ? names.get(assigned) || "Unavailable reviewer" : "Any company reviewer"));
+      })));
+  }
+}
+
 function notificationPreferences() {
   const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
     id: name, name, notification: { available: demoAvailable(name), selected: demoChosen(name) },
@@ -458,7 +501,7 @@ function render() {
     .filter(({ id }) => !scopedApps || companiesInView.some((name) => enabled(id, name)));
   const fullCompanyView = allCompanies.filter((name) => !company || name === company)
     .every((name) => TickyWorkspace.ids.every((id) => enabled(id, name)));
-  const navigation = admin ? { ADMINISTRATION: ["Module settings"] }
+  const navigation = admin ? { ADMINISTRATION: ["Module settings", "Approval routing"] }
     : scopedApps
     ? {
         WORKSPACE: ["Apps", "Inbox", ...(user.role === "employee" ? ["Self-service"] : []), ...(demoSettings ? ["Module settings"] : [])],
@@ -469,6 +512,7 @@ function render() {
       ? { PERSONAL: ["Apps", "Inbox", "Self-service", "Leave", "Attendance", "Payslips", "Training", "Performance"] }
       : { WORKSPACE: ["Apps", "Inbox", ...(demoSettings ? ["Module settings"] : [])], ...groups };
   if (canSetNotifications) navigation.WORKSPACE.push("Notifications");
+  if (demoSettings) navigation.WORKSPACE.push("Approval routing");
   if (!Object.values(navigation).flat().includes(page)) page = admin ? "Module settings" : "Apps";
   const nav = $("nav");
   nav.replaceChildren();
@@ -544,6 +588,8 @@ function render() {
   const directory = page === "Employees";
   if (page === "Module settings") {
     moduleSettings();
+  } else if (page === "Approval routing") {
+    approvalSettings();
   } else if (page === "Notifications") {
     notificationPreferences();
   } else if (page === "Apps") {
@@ -553,6 +599,12 @@ function render() {
     })) : el("article", el("p", "No apps available for this selection.")));
   } else if (page === "Inbox") {
     if (demoSettings) {
+      const pick = select(demoReviewers.map(({ id, name }) => [id, name]), demoReviewer.id);
+      pick.onchange = () => {
+        demoReviewer = demoReviewers.find(({ id }) => id === pick.value);
+        render();
+      };
+      tools.append(el("label", "Demo reviewer", pick));
       const jobs = [...demoDeliveries.values()].filter((job) => !company || job.company === company);
       if (jobs.some(({ deliveries }) => deliveries.some(({ status }) => status === "queued"))) {
         tools.append(btn("Simulate delivery", () => {
@@ -568,7 +620,7 @@ function render() {
         }));
       }
     }
-    const items = (workspace?.inbox || TickyWorkspace.inbox(db, user))
+    const items = (workspace?.inbox || TickyWorkspace.inbox(db, user, canReviewModule))
       .filter((item) => (!company || item.company === company) && enabled(TickyWorkspace.moduleForData(item.list), item.company) &&
         !item.read && !sandboxRead.has(item.id))
       .sort((a, b) => Number(Boolean(b.actions.length)) - Number(Boolean(a.actions.length)));
@@ -939,7 +991,7 @@ function render() {
         r.days,
         r.reason,
         status(r),
-        r.status === "Pending" && canReview()
+        r.status === "Pending" && canReview("leave", r)
           ? box(
               "actions",
               action("Approve", "approve", r),
@@ -1015,7 +1067,7 @@ function render() {
           status(p),
           p.status === "Released"
             ? btn("Payslip", () => slip(p))
-            : canReview()
+            : canReview("payroll", p)
               ? action("Release", "release", p)
               : "Awaiting reviewer",
         ]),
@@ -1050,7 +1102,7 @@ function render() {
         r.clearance,
         money(r.settlement),
         status(r),
-        r.status === "Pending" && canReview()
+        r.status === "Pending" && canReview("exits", r)
           ? action("Settle", "settle", r)
           : r.reviewer,
       ]),

@@ -9,6 +9,7 @@ const MIGRATIONS = [
   { id: "003-module-admin", statements: require("./migrations/003-module-admin") },
   { id: "004-notifications", statements: require("./migrations/004-notifications") },
   { id: "005-company-branding", statements: require("./migrations/005-company-branding") },
+  { id: "006-approval-routing", statements: require("./migrations/006-approval-routing") },
 ];
 let ready;
 

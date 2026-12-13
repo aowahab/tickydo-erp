@@ -8,9 +8,10 @@ const { verifyKey } = require("./policy");
 const moduleSelection = require("./modules");
 const notifications = require("./notifications");
 const branding = require("./branding");
+const routing = require("./approval-routing");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
-const adminActions = ["set-modules", "set-notification-policy", "set-branding"];
+const adminActions = ["set-modules", "set-notification-policy", "set-branding", "set-approval-routes"];
 
 async function access(tx, claims, kind, action) {
   const { tenantId, subjectId, role } = claims;
@@ -35,6 +36,7 @@ async function access(tx, claims, kind, action) {
   for (const workspace of workspaces) {
     workspace.modules = moduleSelection.selected(workspace.modules);
     workspace.branding = { displayName: workspace.display_name ?? "", theme: workspace.theme ?? "standard" };
+    if (admin || role === "reviewer") workspace.approvalRoutes = await routing.read(tx, tenantId, workspace.id);
   }
   return { tenant, actor, workspaces };
 }
@@ -84,7 +86,7 @@ async function manageSettings(tx, claims, context, body) {
         });
         entity.revision = revision;
       }
-    } else {
+    } else if (body.action === "set-branding") {
       const desired = workspaceApps.normalizeBranding(body.values);
       if (!desired) throw new AppError(400, "Choose a theme and use up to 60 characters on one line.");
       const revision = await branding.update(tx, tenantId, entity, desired);
@@ -94,14 +96,25 @@ async function manageSettings(tx, claims, context, body) {
         });
         Object.assign(entity, { branding: desired, revision });
       }
+    } else {
+      const revision = await routing.update(tx, tenantId, entity, body.values.routes);
+      if (revision !== null) {
+        await recordAudit(tx, claims, entity, {
+          id: crypto.randomUUID(), actor: actor.name, action: "approval-routing", record: entity.id, at: new Date().toISOString(),
+        });
+        entity.revision = revision;
+      }
     }
   }
   const entities = [];
   const data = HR.empty();
-  for (const { id, name, modules, branding } of workspaces) {
+  for (const { id, name, modules, branding, approvalRoutes } of workspaces) {
     const latestChange = await tx.get(`SELECT actor,at FROM tickyone_module_change
       WHERE tenant_id=? AND entity_id=? ORDER BY revision DESC LIMIT 1`, [tenantId, id]);
-    entities.push({ id, name, modules, latestChange, branding, notificationChannels: await notifications.policy(tx, tenantId, id) });
+    entities.push({
+      id, name, modules, latestChange, branding, notificationChannels: await notifications.policy(tx, tenantId, id),
+      approvalRoutes, reviewers: await routing.reviewers(tx, tenantId, id),
+    });
     data.companies.push({ id, company: name });
   }
   return {
@@ -145,7 +158,8 @@ function scopedData(claims, context, workspace) {
 }
 
 function inboxItems(claims, context, workspace, data = scopedData(claims, context, workspace)) {
-  return workspaceApps.inbox(data, actorFor(claims, context.actor.name, workspace));
+  return workspaceApps.inbox(data, actorFor(claims, context.actor.name, workspace),
+    (module) => workspaceApps.allowsReviewer(workspace.approvalRoutes, module, claims.subjectId));
 }
 
 async function read(tx, claims, context) {
@@ -178,6 +192,10 @@ async function read(tx, claims, context) {
     entities.push({
       id: workspace.id, name: workspace.name, modules: workspace.modules, branding: workspace.branding,
       sites: await locations(tx, claims.tenantId, workspace.id, claims.role),
+      ...(claims.role === "reviewer" ? {
+        reviewWorkflows: Object.keys(workspaceApps.approvalWorkflows)
+          .filter((module) => workspaceApps.allowsReviewer(workspace.approvalRoutes, module, claims.subjectId)),
+      } : {}),
       ...(["hr", "employee"].includes(claims.role) ? {
         notification: {
           available: await notifications.policy(tx, claims.tenantId, workspace.id),
@@ -226,6 +244,10 @@ async function write(tx, claims, context, body) {
   if (!entity.modules.includes(workspaceApps.moduleFor(body.action)) ||
       (body.action === "staff" && body.values.id && !entity.modules.includes("recruitment"))) {
     throw new AppError(403, "App unavailable for this company.");
+  }
+  if (claims.role === "reviewer" && workspaceApps.reviewList(body.action) &&
+      !workspaceApps.allowsReviewer(entity.approvalRoutes, workspaceApps.moduleFor(body.action), claims.subjectId)) {
+    throw new AppError(403, "This workflow is assigned to another reviewer.");
   }
   requireRevision(body, entity);
   const snapshot = contentFor(entity);

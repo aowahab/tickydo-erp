@@ -54,15 +54,19 @@ const TickyWorkspace = (() => {
     { list: "exit", title: "Exit clearance", detail: (row) => row.end, actions: [["settle", "Settle"]] },
   ];
   const reviewList = (action) => REVIEWS.find(({ actions }) => actions.some(([id]) => action === id))?.list;
+  const approvalWorkflows = Object.fromEntries(REVIEWS.map(({ list, title }) => [moduleForData(list), title]));
+  const isAuthor = (user, row) => user.subjectId && row.authorId ? user.subjectId === row.authorId : user.name === row.author;
+  const allowsReviewer = (routes, module, reviewer) => !routes[module] || routes[module] === reviewer;
 
-  function inbox(data, user) {
+  function inbox(data, user, canReviewModule = () => true) {
     const review = ["reviewer", "demo"].includes(user.role);
     const employees = new Map(data.staff.map((person) => [person.id, person]));
     return REVIEWS.flatMap(({ list, title, detail, actions }) => data[list].flatMap((row) => {
-      const own = user.subjectId && row.authorId ? user.subjectId === row.authorId : user.name === row.author;
+      const own = isAuthor(user, row);
       const person = employees.get(row.employee);
       if (person?.company !== row.company) return [];
-      const actionable = row.status === "Pending" && review && (!own || user.role === "demo");
+      const actionable = row.status === "Pending" && review && canReviewModule(moduleForData(list), row.company) &&
+        (!own || user.role === "demo");
       const personal = user.role === "employee" && list === "leave";
       const decision = row.status !== "Pending" && (own || personal || user.role === "demo");
       if (!actionable && !decision) return [];
@@ -74,6 +78,7 @@ const TickyWorkspace = (() => {
     }));
   }
 
-  return { ids, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, catalogue, project, inbox };
+  return { ids, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
+    isAuthor, allowsReviewer, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;
