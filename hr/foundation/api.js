@@ -5,26 +5,73 @@ const workspaceApps = require("../../public/tickyone/workspace");
 const { AppError } = require("../../lib/errors");
 const { database } = require("./store");
 const { verifyKey } = require("./policy");
+const moduleSelection = require("./modules");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 
-async function access(tx, claims, kind) {
+async function access(tx, claims, kind, changingModules) {
   const { tenantId, subjectId, role } = claims;
-  const lock = kind === "pg" ? " FOR SHARE" : "";
+  const admin = role === "module-admin";
+  // Module changes and provisioning must wait for requests using the current entitlements.
+  const lock = kind === "pg" ? (admin && changingModules ? " FOR UPDATE" : " FOR SHARE") : "";
   const tenant = await tx.get("SELECT id,name FROM tickyone_tenant WHERE id=?" + lock, [tenantId]);
   if (!tenant) throw new AppError(403, "Access denied.");
   const actor = await tx.get("SELECT name FROM tickyone_subject WHERE tenant_id=? AND id=? AND enabled=1", [tenantId, subjectId]);
   if (!actor) throw new AppError(403, "Access denied.");
-  const workspaces = await tx.all(`SELECT e.id,e.name,w.revision,w.content,g.employee_id,m.modules
-    FROM tickyone_grant g JOIN tickyone_entity e ON e.tenant_id=g.tenant_id AND e.id=g.entity_id
+  const workspaces = await tx.all(`SELECT e.id,e.name,w.revision,m.modules${admin ? "" : ",w.content,g.employee_id"}
+    FROM ${admin ? "tickyone_module_admin_grant" : "tickyone_grant"} g
+    JOIN tickyone_entity e ON e.tenant_id=g.tenant_id AND e.id=g.entity_id
     JOIN tickyone_company_workspace w ON w.tenant_id=e.tenant_id AND w.entity_id=e.id
     LEFT JOIN tickyone_module_selection m ON m.tenant_id=e.tenant_id AND m.entity_id=e.id
-    WHERE g.tenant_id=? AND g.subject_id=? AND g.role=? ORDER BY e.name,e.id`, [tenantId, subjectId, role]);
+    WHERE g.tenant_id=? AND g.subject_id=?${admin ? "" : " AND g.role=?"} ORDER BY e.name,e.id`,
+  admin ? [tenantId, subjectId] : [tenantId, subjectId, role]);
   if (!workspaces.length) throw new AppError(403, "Access denied.");
   for (const workspace of workspaces) {
-    workspace.modules = workspace.modules === null ? workspaceApps.ids : JSON.parse(workspace.modules);
+    workspace.modules = moduleSelection.selected(workspace.modules);
   }
   return { tenant, actor, workspaces };
+}
+
+function revisions(workspaces) {
+  return Object.fromEntries(workspaces.map(({ id, revision }) => [id, revision]));
+}
+
+function requireRevision(body, entity) {
+  if (!body.revision || !Object.hasOwn(body.revision, entity.id) || body.revision[entity.id] !== entity.revision) {
+    throw new AppError(409, "Data changed. Refresh before retrying.");
+  }
+}
+
+async function manageModules(tx, claims, context, body) {
+  const { tenantId, subjectId, role } = claims;
+  const { tenant, actor, workspaces } = context;
+  if (body.action) {
+    if (body.action !== "set-modules") throw new AppError(403, "Module administration access only.");
+    const entity = workspaces.find(({ id }) => id === body.values?.entityId);
+    if (!entity) throw new AppError(403, "Company access denied.");
+    const desired = moduleSelection.normalize(body.values.modules);
+    requireRevision(body, entity);
+    const revision = await moduleSelection.update(tx, tenantId, entity, desired);
+    if (revision !== null) {
+      await tx.run(`INSERT INTO tickyone_module_change
+        (tenant_id,entity_id,revision,subject_id,actor,before_modules,after_modules,at) VALUES (?,?,?,?,?,?,?,?)`,
+      [tenantId, entity.id, revision, subjectId, actor.name,
+        JSON.stringify(entity.modules), JSON.stringify(desired), new Date().toISOString()]);
+      Object.assign(entity, { modules: desired, revision });
+    }
+  }
+  const entities = [];
+  const data = HR.empty();
+  for (const { id, name, modules } of workspaces) {
+    const latestChange = await tx.get(`SELECT actor,at FROM tickyone_module_change
+      WHERE tenant_id=? AND entity_id=? ORDER BY revision DESC LIMIT 1`, [tenantId, id]);
+    entities.push({ id, name, modules, latestChange });
+    data.companies.push({ id, company: name });
+  }
+  return {
+    user: { tenant, name: actor.name, role, subjectId, entities },
+    revision: revisions(workspaces), data, workspace: { apps: [], inbox: [] },
+  };
 }
 
 async function locations(tx, tenantId, entity, role) {
@@ -96,10 +143,11 @@ async function read(tx, claims, context) {
     company: entities.length === 1 ? entities[0].name : null, entities,
   };
   const apps = workspaceApps.catalogue(claims.role, entities.flatMap(({ modules }) => modules));
-  return { user, revision: Object.fromEntries(context.workspaces.map(({ id, revision }) => [id, revision])), data, workspace: { apps, inbox } };
+  return { user, revision: revisions(context.workspaces), data, workspace: { apps, inbox } };
 }
 
 async function write(tx, claims, context, body) {
+  if (body.action === "set-modules") throw new AppError(403, "Module administration access required.");
   if (!body.values || typeof body.values !== "object" || Array.isArray(body.values)) throw new AppError(400, "Invalid fields.");
   if (body.action === "company") throw new AppError(403, "Company setup requires the organization administrator.");
   const entity = context.workspaces.find(({ name }) => name === body.values.company);
@@ -116,9 +164,7 @@ async function write(tx, claims, context, body) {
       (body.action === "staff" && body.values.id && !entity.modules.includes("recruitment"))) {
     throw new AppError(403, "App unavailable for this company.");
   }
-  if (!body.revision || !Object.hasOwn(body.revision, entity.id) || body.revision[entity.id] !== entity.revision) {
-    throw new AppError(409, "Data changed. Refresh before retrying.");
-  }
+  requireRevision(body, entity);
   const snapshot = contentFor(entity);
   const values = { ...body.values, company: entity.id };
   let assignment;
@@ -156,7 +202,8 @@ async function handle({ method, headers = {}, body = {} }) {
     const claims = verifyKey(headers.authorization);
     const db = await database();
     const result = await db.tx(async (tx) => {
-      const context = await access(tx, claims, db.kind);
+      const context = await access(tx, claims, db.kind, body.action === "set-modules");
+      if (claims.role === "module-admin") return manageModules(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);
       return read(tx, claims, context);
     });

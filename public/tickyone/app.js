@@ -117,9 +117,16 @@ let db = JSON.parse(sessionStorage.getItem(key)) || seed(),
 const dialog = $("dialog"),
   view = $("section");
 const sandboxRead = new Set();
-const enabled = (module, entity) =>
-  !workspace || user.entities.some(({ name, modules }) => name === entity && modules.includes(module));
-const rows = (k) => db[k].filter((x) => !company || x.company === company);
+const demoModules = new Map();
+const enabled = (module, entity) => {
+  const modules = workspace ? user.entities.find(({ name }) => name === entity)?.modules
+    : (user.role === "demo" && demoModules.get(entity)?.modules) || TickyWorkspace.ids;
+  return Boolean(modules?.includes(module));
+};
+const rows = (k) => {
+  const module = TickyWorkspace.moduleForData(k);
+  return db[k].filter((x) => (!company || x.company === company) && (!module || enabled(module, x.company)));
+};
 const person = (id) => db.staff.find((x) => x.id === id);
 const identity = (s) => s.code + " · " + s.name;
 const canReview = () => ["reviewer", "demo"].includes(user.role);
@@ -142,6 +149,8 @@ async function save(action, values) {
   if (action === "inbox-read" && !workspace) sandboxRead.add(values.id);
   else if (token) await request(token, { action, values, revision });
   else {
+    const module = TickyWorkspace.moduleFor(action);
+    if (module && !enabled(module, values.company)) throw Error("App unavailable for this company.");
     const next = structuredClone(db);
     HR.apply(
       next,
@@ -180,12 +189,17 @@ function modal(title, fields, submit, summary = "") {
     const input = Array.isArray(type) ? select(type, value) : el("input");
     if (!Array.isArray(type)) {
       input.type = type;
-      input.value = value ?? "";
+      if (type === "checkbox") {
+        input.checked = value;
+        input.value = "on";
+      } else input.value = value ?? "";
       if (type === "number") input.min = 0;
     }
     input.name = name;
-    input.required = true;
-    form.append(el("label", label, input));
+    input.required = type !== "checkbox";
+    const field = type === "checkbox" ? el("label", input, label) : el("label", label, input);
+    if (type === "checkbox") field.className = "checkbox-field";
+    form.append(field);
   }
   connectLocationFields(form);
   const ok = el("button", "Confirm");
@@ -334,22 +348,53 @@ function slip(p) {
   );
   dialog.showModal();
 }
+
+function moduleSettings() {
+  const catalog = TickyWorkspace.catalogue("hr", TickyWorkspace.ids);
+  const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
+    id: name, name, ...(demoModules.get(name) || { modules: TickyWorkspace.ids }),
+  }));
+  for (const { id, name, modules, latestChange } of entities) {
+    if (company && company !== name) continue;
+    const change = btn("Edit apps", () => modal(
+      "Apps for " + name,
+      catalog.map((app) => [app.id, app.name, "checkbox", modules.includes(app.id)]),
+      async (fields) => {
+        const selected = TickyWorkspace.ids.filter((module) => fields[module] === "on");
+        if (token) await save("set-modules", { entityId: id, modules: selected });
+        else if (selected.length !== modules.length || selected.some((id) => !modules.includes(id))) {
+          demoModules.set(name, { modules: selected, latestChange: { actor: demo.name, at: new Date().toISOString() } });
+        }
+      },
+      "Clearing a checkbox hides the app and preserves its records.",
+    ));
+    view.append(el("article", box("line", el("h2", name), change),
+      el("p", catalog.filter((app) => modules.includes(app.id)).map((app) => app.name).join(" · ") || "No apps enabled."),
+      latestChange ? el("p", "Last admin change by " + latestChange.actor + " · " + new Date(latestChange.at).toLocaleString()) : null));
+  }
+}
+
 function render() {
+  const admin = user.role === "module-admin";
+  const demoSettings = user.role === "demo";
+  const scopedApps = workspace || (demoSettings && demoModules.size > 0);
+  const allCompanies = db.companies.map((entry) => entry.company);
+  const companiesInView = company ? [company] : allCompanies;
   const apps = (workspace?.apps || TickyWorkspace.catalogue(user.role, TickyWorkspace.ids))
-    .filter(({ id }) => !company || enabled(id, company));
-  const fullCompanyView = workspace && user.entities
-    .filter(({ name }) => !company || name === company)
-    .every(({ modules }) => TickyWorkspace.ids.every((id) => modules.includes(id)));
-  const navigation = workspace
+    .filter(({ id }) => !scopedApps || companiesInView.some((name) => enabled(id, name)));
+  const fullCompanyView = allCompanies.filter((name) => !company || name === company)
+    .every((name) => TickyWorkspace.ids.every((id) => enabled(id, name)));
+  const navigation = admin ? { ADMINISTRATION: ["Module settings"] }
+    : scopedApps
     ? {
-        WORKSPACE: ["Apps", "Inbox", ...(user.role === "employee" ? ["Self-service"] : [])],
+        WORKSPACE: ["Apps", "Inbox", ...(user.role === "employee" ? ["Self-service"] : []), ...(demoSettings ? ["Module settings"] : [])],
         GROUP: user.role !== "employee" && fullCompanyView ? ["Overview", "Companies", "Self-service"] : [],
         APPS: apps.flatMap(({ pages }) => pages),
       }
     : user.role === "employee"
       ? { PERSONAL: ["Apps", "Inbox", "Self-service", "Leave", "Attendance", "Payslips", "Training", "Performance"] }
-      : { WORKSPACE: ["Apps", "Inbox"], ...groups };
-  if (!Object.values(navigation).flat().includes(page)) page = "Apps";
+      : { WORKSPACE: ["Apps", "Inbox", ...(demoSettings ? ["Module settings"] : [])], ...groups };
+  if (!Object.values(navigation).flat().includes(page)) page = admin ? "Module settings" : "Apps";
   const nav = $("nav");
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {
@@ -362,7 +407,6 @@ function render() {
   nav
     .querySelector(".active")
     ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  const allCompanies = db.companies.map((entry) => entry.company);
   const filter = select([["", "All companies"], ...allCompanies], company);
   filter.setAttribute("aria-label", "Company filter");
   filter.onchange = () => {
@@ -374,7 +418,7 @@ function render() {
     el(
       "p",
       token
-        ? [user.tenant?.name, user.name, user.role].filter(Boolean).join(" · ")
+        ? [user.tenant?.name, user.name, admin ? "Module administrator" : user.role].filter(Boolean).join(" · ")
         : "Sandbox · Fictional data only · This tab",
     ),
     token
@@ -404,7 +448,7 @@ function render() {
         ),
   );
   const tools = box("actions");
-  if (page !== "Apps") tools.append(btn("Back to Apps", () => go("Apps")));
+  if (!admin && page !== "Apps") tools.append(btn("Back to Apps", () => go("Apps")));
   view.replaceChildren(box("line", el("h1", page), tools));
   const add = (...args) => {
     if (canWrite() || (user.role === "employee" && args[1] === "leave"))
@@ -420,14 +464,17 @@ function render() {
   const status = (r) => el("em", r.status);
   const list = (...args) => view.append(table(...args));
   const directory = page === "Employees";
-  if (page === "Apps") {
+  if (page === "Module settings") {
+    moduleSettings();
+  } else if (page === "Apps") {
     view.append(apps.length ? box("app-grid", apps.map(({ name, pages }) => {
       const links = pages.map((destination) => btn(destination, () => go(destination)));
       return el("article", pages.length > 1 || name !== pages[0] ? el("h2", name) : null, box("actions", links));
     })) : el("article", el("p", "No apps available for this selection.")));
   } else if (page === "Inbox") {
     const items = (workspace?.inbox || TickyWorkspace.inbox(db, user))
-      .filter((item) => (!company || item.company === company) && !item.read && !sandboxRead.has(item.id))
+      .filter((item) => (!company || item.company === company) && enabled(TickyWorkspace.moduleForData(item.list), item.company) &&
+        !item.read && !sandboxRead.has(item.id))
       .sort((a, b) => Number(Boolean(b.actions.length)) - Number(Boolean(a.actions.length)));
     if (!items.length) view.append(el("article", el("p", "You're all caught up.")));
     for (const item of items) {

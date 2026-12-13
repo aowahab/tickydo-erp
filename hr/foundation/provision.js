@@ -1,8 +1,8 @@
 "use strict";
 
 const HR = require("../../public/tickyone/model");
-const { ids: moduleIds } = require("../../public/tickyone/workspace");
 const { roleIsValid, validId } = require("./policy");
+const moduleSelection = require("./modules");
 
 function id(value, description) {
   if (!validId(value)) throw new Error("Invalid " + description + " ID");
@@ -26,13 +26,11 @@ async function organization(tx, tenant, entity) {
   await tx.run(`INSERT INTO tickyone_company_workspace (tenant_id,entity_id,revision,content) VALUES (?,?,0,?)
     ON CONFLICT (tenant_id,entity_id) DO NOTHING`, [tenant, entityId, JSON.stringify(HR.empty())]);
   if (entity.modules !== undefined) {
-    const modules = list(entity.modules, "modules");
-    if (modules.some((id) => !moduleIds.includes(id)) || new Set(modules).size !== modules.length) {
-      throw new Error("Invalid or duplicate workspace module");
-    }
-    await tx.run(`INSERT INTO tickyone_module_selection (tenant_id,entity_id,modules) VALUES (?,?,?)
-      ON CONFLICT (tenant_id,entity_id) DO UPDATE SET modules=excluded.modules`,
-    [tenant, entityId, JSON.stringify(modules)]);
+    const { revision, modules } = await tx.get(`SELECT w.revision,m.modules FROM tickyone_company_workspace w
+      LEFT JOIN tickyone_module_selection m ON m.tenant_id=w.tenant_id AND m.entity_id=w.entity_id
+      WHERE w.tenant_id=? AND w.entity_id=?`, [tenant, entityId]);
+    await moduleSelection.update(tx, tenant, { id: entityId, revision, modules: moduleSelection.selected(modules) },
+      moduleSelection.normalize(entity.modules));
   }
   for (const site of list(entity.sites, "sites")) {
     const siteId = id(site.id, "site");
@@ -53,10 +51,12 @@ async function membership(tx, tenant, person) {
     ON CONFLICT (tenant_id,id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled`,
   [tenant, subjectId, label(person.name), person.enabled === false ? 0 : 1]);
   await tx.run("DELETE FROM tickyone_grant WHERE tenant_id=? AND subject_id=?", [tenant, subjectId]);
+  await tx.run("DELETE FROM tickyone_module_admin_grant WHERE tenant_id=? AND subject_id=?", [tenant, subjectId]);
   for (const grant of list(person.grants, "grants")) {
     if (!roleIsValid(grant.role)) throw new Error("Invalid grant role");
     const entityId = id(grant.entityId, "grant entity");
-    const workspace = await tx.get("SELECT content FROM tickyone_company_workspace WHERE tenant_id=? AND entity_id=?", [tenant, entityId]);
+    const workspace = await tx.get(`SELECT ${grant.role === "employee" ? "content" : "revision"}
+      FROM tickyone_company_workspace WHERE tenant_id=? AND entity_id=?`, [tenant, entityId]);
     if (!workspace) throw new Error("Grant entity is not in this tenant");
     if (grant.role === "employee") {
       if (!JSON.parse(workspace.content).staff.some((staff) => staff.id === grant.employeeId && staff.company === entityId)) {
@@ -64,6 +64,11 @@ async function membership(tx, tenant, person) {
       }
     } else if (grant.employeeId !== undefined) {
       throw new Error("Only an employee grant can include a staff ID");
+    }
+    if (grant.role === "module-admin") {
+      await tx.run("INSERT INTO tickyone_module_admin_grant (tenant_id,subject_id,entity_id) VALUES (?,?,?)",
+        [tenant, subjectId, entityId]);
+      continue;
     }
     await tx.run("INSERT INTO tickyone_grant (tenant_id,subject_id,entity_id,role,employee_id) VALUES (?,?,?,?,?)",
       [tenant, subjectId, entityId, grant.role, grant.employeeId || null]);

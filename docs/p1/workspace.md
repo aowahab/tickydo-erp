@@ -15,3 +15,5 @@ Use the same [synthetic provisioning](foundation.md#local-verification) process 
 Review decisions use the target company's existing revision token. Notice read receipts are scoped to the viewer and company and can be saved repeatedly without advancing the company's revision. The fictional sandbox and legacy pilot keep notice read state within the current page session. To test the passwordless sandbox, open `/tickyone/index.html`, choose **Inbox**, and approve one of the sample leave requests. Mark the decision read, then choose **Back to Apps**.
 
 The migration is additive. Test rollback with a separate pre-change database backup. Disabling or re-enabling an app does not run a data migration.
+
+The [third P1 increment](module-admin.md) adds the browser controls and their company-scoped administrator grants.

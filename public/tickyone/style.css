@@ -201,6 +201,18 @@ label > * {
   display: block;
   margin-top: 4px;
 }
+.checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+}
+.checkbox-field input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: #136d60;
+}
 output {
   color: #a42525;
   display: block;

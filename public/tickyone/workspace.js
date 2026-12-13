@@ -12,6 +12,7 @@ const TickyWorkspace = (() => {
   ];
   const ids = APPS.map(({ id }) => id);
   const moduleFor = (action) => APPS.find(({ actions }) => actions.includes(action))?.id;
+  const moduleForData = (key) => APPS.find(({ data }) => data.includes(key))?.id;
   function catalogue(role, enabled) {
     return APPS.filter(({ id }) => enabled.includes(id)).flatMap(({ id, name, pages, employee }) => {
       const accessible = role === "employee" ? employee : pages;
@@ -63,6 +64,6 @@ const TickyWorkspace = (() => {
     }));
   }
 
-  return { ids, moduleFor, catalogue, project, inbox };
+  return { ids, moduleFor, moduleForData, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

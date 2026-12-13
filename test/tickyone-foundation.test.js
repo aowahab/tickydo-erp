@@ -19,6 +19,8 @@ const identity = {
   [digest(key("c"))]: claims("alpha", "review", "reviewer"),
   [digest(key("d"))]: claims("alpha", "operator", "reviewer"),
   [digest(key("e"))]: claims("alpha", "self", "employee"),
+  [digest(key("f"))]: claims("alpha", "settings", "module-admin"),
+  [digest(key("0"))]: claims("beta", "settings", "module-admin"),
 };
 const alpha = {
   id: "alpha", name: "Alpha sample group",
@@ -42,15 +44,16 @@ const employee = (company, name) => ({
   role: "Analyst", start: "2026-01-01", salary: 50000, allowance: 15, rate: 100,
 });
 
+process.env.HR_TENANT_SQLITE_FILE = ":memory:";
+delete process.env.HR_TENANT_DSN;
+delete process.env.VERCEL;
+
 test("isolates tenants and company writes, binds identity by ID, and audits approvals", async () => {
   process.env.HR_TENANT_ACCESS = JSON.stringify(identity);
-  process.env.HR_TENANT_SQLITE_FILE = ":memory:";
-  delete process.env.HR_TENANT_DSN;
-  delete process.env.VERCEL;
-
   const db = await database();
   await provision(db, { tenants: [alpha, beta] });
-  assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id), ["001-organization", "002-workspace"]);
+  assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id),
+    ["001-organization", "002-workspace", "003-module-admin"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -157,4 +160,65 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   await provision(db, { tenants: [{ ...alpha, entities: [], subjects: [{ ...alpha.subjects[1], enabled: false }] }] });
   assert.equal((await request("c")).status, 403);
   assert.ok(await db.get("SELECT id FROM tickyone_audit WHERE tenant_id='alpha' AND action='release'"));
+});
+
+test("module administration is company-scoped, audited, and revision-checked", async () => {
+  const db = await database();
+  const settings = subject("settings", "Module manager", grants("module-admin", "shared"));
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("f"))]: claims("settings-alpha", "settings", "module-admin"),
+    [digest(key("0"))]: claims("settings-beta", "settings", "module-admin"),
+    [digest(key("a"))]: claims("settings-alpha", "operator", "hr"),
+  });
+  const group = { ...alpha, id: "settings-alpha", subjects: [settings, alpha.subjects[0]] };
+  await provision(db, { tenants: [
+    group,
+    { ...beta, id: "settings-beta", subjects: [{ ...settings, name: "Second tenant manager" }] },
+  ] });
+  const hired = await action("a", { shared: 0 }, "staff", employee("Shared Company", "Sample employee"));
+  assert.equal(hired.status, 200);
+  const person = hired.body.data.staff[0];
+  const initial = (await request("f")).body;
+  assert.deepEqual(initial.user.entities.map(({ id }) => id), ["shared"]);
+  assert.deepEqual(initial.workspace, { apps: [], inbox: [] });
+  assert.ok(Object.entries(initial.data).every(([type, rows]) => type === "companies" || rows.length === 0));
+  const original = initial.user.entities[0].modules;
+  assert.ok(original.includes("people"));
+  const { revision } = initial;
+  const desired = { entityId: "shared", modules: ["people", "payroll"] };
+  assert.equal((await action("f", revision, "set-modules", { ...desired, entityId: "retail" })).status, 403);
+  assert.equal((await action("f", revision, "set-modules", { ...desired, modules: ["people", "people"] })).status, 400);
+  assert.equal((await action("a", revision, "set-modules", desired)).status, 403);
+  assert.equal((await action("f", revision, "staff", employee("Shared Company", "Blocked"))).status, 403);
+  const changes = await Promise.all([action("f", revision, "set-modules", desired),
+    action("f", revision, "set-modules", { ...desired, modules: ["attendance"] })]);
+  assert.deepEqual(changes.map(({ status }) => status).sort(), [200, 409]);
+  const current = (await request("f")).body;
+  assert.equal(current.revision.shared, revision.shared + 1);
+  const { modules, latestChange } = current.user.entities[0];
+  assert.equal(latestChange.actor, "Module manager");
+  const [change] = await db.all("SELECT * FROM tickyone_module_change WHERE tenant_id='settings-alpha' AND entity_id='shared'");
+  assert.deepEqual([change.subject_id, JSON.parse(change.before_modules), JSON.parse(change.after_modules)],
+    ["settings", original, modules]);
+  assert.equal((await action("f", current.revision, "set-modules", { ...desired, modules: [...modules].reverse() }))
+    .body.revision.shared, current.revision.shared);
+  assert.equal((await db.all("SELECT * FROM tickyone_module_change")).length, 1);
+
+  const disabled = await action("f", current.revision, "set-modules", { ...desired, modules: [] });
+  assert.equal(disabled.status, 200);
+  assert.equal((await request("a")).body.data.staff.length, 0);
+  assert.equal((await action("a", disabled.body.revision, "activate", { company: "Shared Company", id: person.id })).status, 403);
+  const restored = await action("f", disabled.body.revision, "set-modules", desired);
+  assert.equal(restored.status, 200);
+  const hr = (await request("a")).body;
+  assert.equal(hr.revision.shared, restored.body.revision.shared);
+  assert.equal(hr.data.staff[0].id, person.id);
+  assert.equal((await action("a", revision, "staff", { ...employee("Shared Company", "Stale"), code: "OTHER" })).status, 409);
+  const otherTenant = (await request("0")).body;
+  assert.equal(otherTenant.user.entities[0].latestChange, null);
+  assert.ok(otherTenant.user.entities[0].modules.includes("attendance"));
+
+  await provision(db, { tenants: [{ ...group, entities: [], subjects: [{ ...settings, grants: [] }] }] });
+  assert.equal((await request("f")).status, 403);
+  assert.equal((await request("0")).status, 200);
 });
