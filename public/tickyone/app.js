@@ -127,6 +127,7 @@ const demoBranding = new Map();
 const demoApprovalRoutes = new Map();
 const demoFinalRoutes = new Map();
 const demoApprovalHours = new Map();
+const demoEscalation = new Map();
 const demoHoursFor = (name) => demoApprovalHours.get(name) || { leave: 24 };
 const deadlineFormat = new Intl.DateTimeFormat("en-GB", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Dhaka",
@@ -455,9 +456,10 @@ function approvalSettings() {
   const workflows = Object.entries(TickyWorkspace.approvalWorkflows);
   const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
     id: name, name, approvalRoutes: demoApprovalRoutes.get(name) || {},
-    finalApprovalRoutes: demoFinalRoutes.get(name) || {}, approvalHours: demoHoursFor(name), reviewers: demoReviewers,
+    finalApprovalRoutes: demoFinalRoutes.get(name) || {}, approvalHours: demoHoursFor(name),
+    escalationReviewer: demoEscalation.get(name) || "", reviewers: demoReviewers,
   }));
-  for (const { id, name, approvalRoutes, finalApprovalRoutes, approvalHours, reviewers } of entities) {
+  for (const { id, name, approvalRoutes, finalApprovalRoutes, approvalHours, escalationReviewer, reviewers } of entities) {
     if (company && company !== name) continue;
     const names = new Map(reviewers.map((reviewer) => [reviewer.id, reviewer.name]));
     const choices = reviewers.map(({ id, name }) => [id, name + " · " + id]);
@@ -501,14 +503,24 @@ function approvalSettings() {
       },
       "Hours are counted separately for each review stage. Enter 0 to turn a deadline off.",
     ));
-    view.append(el("article", box("line", el("h2", name), box("actions", edit, editDeadlines)),
+    const editEscalation = btn("Edit escalation", () => modal(
+      "Approval escalation for " + name,
+      [["reviewerId", "Escalation reviewer", options("Off", escalationReviewer), escalationReviewer, true]],
+      async ({ reviewerId }) => {
+        if (token) await save("set-approval-escalation", { entityId: id, reviewerId });
+        else demoEscalation.set(name, reviewerId);
+      },
+      "This reviewer sees overdue assigned requests in their Inbox. The assigned reviewer still decides.",
+    ));
+    view.append(el("article", box("line", el("h2", name), box("actions", edit, editDeadlines, editEscalation)),
       ...workflows.map(([module, title]) => {
         const assigned = approvalRoutes[module];
         const final = finalApprovalRoutes[module];
         const firstLabel = assigned ? names.get(assigned) || "Unavailable reviewer" : "Any company reviewer";
         const routing = firstLabel + (final ? " → " + (names.get(final) || "Unavailable reviewer") : "");
         return el("p", title + " · " + routing + (approvalHours[module] ? " · " + approvalHours[module] + " h per review" : ""));
-      })));
+      }),
+      el("p", "Escalation · " + (escalationReviewer ? names.get(escalationReviewer) || "Unavailable reviewer" : "Off"))));
   }
 }
 
@@ -673,17 +685,19 @@ function render() {
     }
     const now = Date.now();
     const items = (workspace?.inbox || (demoSettings
-      ? TickyWorkspace.inbox(db, { ...user, subjectId: demoReviewer.id }, demoReviewStep)
+      ? TickyWorkspace.inbox(db, { ...user, subjectId: demoReviewer.id }, demoReviewStep, (name) => demoEscalation.get(name))
       : TickyWorkspace.inbox(db, user)))
       .filter((item) => (!company || item.company === company) && enabled(TickyWorkspace.moduleForData(item.list), item.company) &&
-        !item.read && !sandboxRead.has(item.id))
+        !item.read)
       .map((item) => {
-        if (!demoSettings || !item.actions.length) return item;
+        if (!demoSettings || (!item.actions.length && !item.escalation)) return item;
         const module = TickyWorkspace.moduleForData(item.list);
         const record = db[item.list].find(({ id, company }) => id === item.record && company === item.company);
         const submitted = db.events.find(({ action, record }) => action === item.list && record === item.record)?.at;
-        return { ...item, ...TickyWorkspace.approvalDeadline(demoHoursFor(item.company)[module], record, item.stage, now, submitted) };
+        return TickyWorkspace.withApprovalDeadline(item,
+          TickyWorkspace.approvalDeadline(demoHoursFor(item.company)[module], record, item.stage, now, submitted));
       })
+      .filter((item) => item && !sandboxRead.has(item.id))
       .sort((a, b) => Number(Boolean(b.overdue)) - Number(Boolean(a.overdue)) ||
         Number(Boolean(b.actions.length)) - Number(Boolean(a.actions.length)) ||
         (a.dueAt || "9999").localeCompare(b.dueAt || "9999"));
@@ -718,7 +732,9 @@ function render() {
       if (due) due.dateTime = item.dueAt;
       const deadline = due ? el("p", item.overdue ? "Overdue since " : "Due ", due) : null;
       if (deadline && item.overdue) deadline.className = "approval-overdue";
-      view.append(el("article", box("line", el("h2", item.title), el("em", item.stage ? TickyWorkspace.stageLabel(item.stage) : item.status)),
+      const stage = item.stage ? TickyWorkspace.stageLabel(item.stage) : "";
+      const badge = item.escalation ? ["Escalated", stage].filter(Boolean).join(" · ") : stage || item.status;
+      view.append(el("article", box("line", el("h2", item.title), el("em", badge)),
         el("p", [item.employee, item.company, item.detail].join(" · ")),
         deadline,
         deliveries?.length ? el("p", deliveries.map(({ channel, status }) => channelLabels[channel] + " · " + status).join(" / ")) : null,

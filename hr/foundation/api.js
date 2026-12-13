@@ -10,9 +10,11 @@ const notifications = require("./notifications");
 const branding = require("./branding");
 const routing = require("./approval-routing");
 const deadlines = require("./approval-deadlines");
+const escalation = require("./approval-escalation");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
-const adminActions = ["set-modules", "set-notification-policy", "set-branding", "set-approval-routes", "set-approval-deadlines"];
+const adminActions = ["set-modules", "set-notification-policy", "set-branding", "set-approval-routes", "set-approval-deadlines",
+  "set-approval-escalation"];
 
 async function access(tx, claims, kind, action) {
   const { tenantId, subjectId, role } = claims;
@@ -25,17 +27,19 @@ async function access(tx, claims, kind, action) {
   if (!tenant) throw new AppError(403, "Access denied.");
   const actor = await tx.get("SELECT name FROM tickyone_subject WHERE tenant_id=? AND id=? AND enabled=1", [tenantId, subjectId]);
   if (!actor) throw new AppError(403, "Access denied.");
-  const workspaces = await tx.all(`SELECT e.id,e.name,w.revision,m.modules,b.display_name,b.theme${admin ? "" : ",w.content,g.employee_id"}
+  const workspaces = await tx.all(`SELECT e.id,e.name,w.revision,m.modules,b.display_name,b.theme,s.reviewer_id AS "escalationReviewer"${admin ? "" : ",w.content,g.employee_id"}
     FROM ${admin ? "tickyone_module_admin_grant" : "tickyone_grant"} g
     JOIN tickyone_entity e ON e.tenant_id=g.tenant_id AND e.id=g.entity_id
     JOIN tickyone_company_workspace w ON w.tenant_id=e.tenant_id AND w.entity_id=e.id
     LEFT JOIN tickyone_module_selection m ON m.tenant_id=e.tenant_id AND m.entity_id=e.id
     LEFT JOIN tickyone_company_branding b ON b.tenant_id=e.tenant_id AND b.entity_id=e.id
+    LEFT JOIN tickyone_approval_escalation s ON s.tenant_id=e.tenant_id AND s.entity_id=e.id
     WHERE g.tenant_id=? AND g.subject_id=?${admin ? "" : " AND g.role=?"} ORDER BY e.name,e.id`,
   admin ? [tenantId, subjectId] : [tenantId, subjectId, role]);
   if (!workspaces.length) throw new AppError(403, "Access denied.");
   for (const workspace of workspaces) {
     workspace.modules = moduleSelection.selected(workspace.modules);
+    workspace.escalationReviewer ??= "";
     workspace.branding = { displayName: workspace.display_name ?? "", theme: workspace.theme ?? "standard" };
     Object.assign(workspace, await routing.read(tx, tenantId, workspace.id));
     workspace.approvalHours = admin || role === "reviewer" ? await deadlines.read(tx, tenantId, workspace.id) : {};
@@ -106,7 +110,7 @@ async function manageSettings(tx, claims, context, body) {
         });
         entity.revision = revision;
       }
-    } else {
+    } else if (body.action === "set-approval-deadlines") {
       const revision = await deadlines.update(tx, tenantId, entity, body.values.hours);
       if (revision !== null) {
         await recordAudit(tx, claims, entity, {
@@ -114,16 +118,25 @@ async function manageSettings(tx, claims, context, body) {
         });
         entity.revision = revision;
       }
+    } else {
+      const reviewer = body.values.reviewerId;
+      const revision = await escalation.update(tx, tenantId, entity, reviewer);
+      if (revision !== null) {
+        await recordAudit(tx, claims, entity, {
+          id: crypto.randomUUID(), actor: actor.name, action: "approval-escalation", record: entity.id, at: new Date().toISOString(),
+        });
+        Object.assign(entity, { escalationReviewer: reviewer, revision });
+      }
     }
   }
   const entities = [];
   const data = HR.empty();
-  for (const { id, name, modules, branding, approvalRoutes, finalApprovalRoutes, approvalHours } of workspaces) {
+  for (const { id, name, modules, branding, approvalRoutes, finalApprovalRoutes, approvalHours, escalationReviewer } of workspaces) {
     const latestChange = await tx.get(`SELECT actor,at FROM tickyone_module_change
       WHERE tenant_id=? AND entity_id=? ORDER BY revision DESC LIMIT 1`, [tenantId, id]);
     entities.push({
       id, name, modules, latestChange, branding, notificationChannels: await notifications.policy(tx, tenantId, id),
-      approvalRoutes, finalApprovalRoutes, approvalHours, reviewers: await routing.reviewers(tx, tenantId, id),
+      approvalRoutes, finalApprovalRoutes, approvalHours, escalationReviewer, reviewers: await routing.reviewers(tx, tenantId, id),
     });
     data.companies.push({ id, company: name });
   }
@@ -171,9 +184,12 @@ function reviewStep(workspace, module, record) {
   return workspaceApps.reviewStep(workspace.approvalRoutes[module], workspace.finalApprovalRoutes[module], record);
 }
 
-function inboxItems(claims, context, workspace, data = scopedData(claims, context, workspace)) {
-  return workspaceApps.inbox(data, actorFor(claims, context.actor.name, workspace),
-    (module, record) => reviewStep(workspace, module, record));
+async function inboxItems(tx, claims, context, workspace, now, data = scopedData(claims, context, workspace)) {
+  const candidates = workspaceApps.inbox(data, actorFor(claims, context.actor.name, workspace),
+    (module, record) => reviewStep(workspace, module, record), () => workspace.escalationReviewer);
+  if (!candidates.length) return [];
+  const due = await deadlines.dueDates(tx, claims.tenantId, workspace, candidates, data, now);
+  return candidates.map((item) => workspaceApps.withApprovalDeadline(item, due.get(item.id))).filter(Boolean);
 }
 
 async function read(tx, claims, context) {
@@ -202,9 +218,8 @@ async function read(tx, claims, context) {
       const audit = await scopedAudit(tx, claims.tenantId, workspace.id);
       data.events.push(...audit.map((record) => ({ ...record, company: workspace.name })));
     }
-    const items = inboxItems(claims, context, workspace, scoped);
+    const items = await inboxItems(tx, claims, context, workspace, now, scoped);
     if (items.length) {
-      const due = await deadlines.dueDates(tx, claims.tenantId, workspace, items, scoped, now);
       const seen = await tx.all("SELECT item_id FROM tickyone_inbox_read WHERE tenant_id=? AND entity_id=? AND subject_id=?",
         [claims.tenantId, workspace.id, claims.subjectId]);
       const readIds = new Set(seen.map(({ item_id }) => item_id));
@@ -215,7 +230,6 @@ async function read(tx, claims, context) {
       }
       inbox.push(...items.map((item) => ({
         ...item, company: workspace.name, read: readIds.has(item.id), deliveries: statuses.get(item.id) || [],
-        ...due.get(item.id),
       })));
     }
     entities.push({
@@ -264,7 +278,8 @@ async function write(tx, claims, context, body) {
   const entity = context.workspaces.find(({ name }) => name === body.values.company);
   if (!entity) throw new AppError(403, "Company access denied.");
   if (body.action === "inbox-read") {
-    const item = inboxItems(claims, context, entity).find(({ id, actions }) => id === body.values.id && !actions.length);
+    const items = await inboxItems(tx, claims, context, entity, Date.now());
+    const item = items.find(({ id, actions }) => id === body.values.id && !actions.length);
     if (!item) throw new AppError(404, "Inbox notice unavailable.");
     await tx.run(`INSERT INTO tickyone_inbox_read (tenant_id,entity_id,subject_id,item_id,read_at)
       VALUES (?,?,?,?,?) ON CONFLICT (tenant_id,entity_id,subject_id,item_id) DO NOTHING`,

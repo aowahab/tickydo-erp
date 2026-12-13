@@ -55,7 +55,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   await provision(db, { tenants: [alpha, beta] });
   assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id),
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
-      "007-final-approval", "008-approval-deadlines"]);
+      "007-final-approval", "008-approval-deadlines", "009-approval-escalation"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -417,6 +417,7 @@ test("two-stage approvals hand work to the final reviewer without applying effec
     [digest(key("c"))]: claims(tenant, "review-a", "reviewer"),
     [digest(key("d"))]: claims(tenant, "review-b", "reviewer"),
     [digest(key("e"))]: claims(tenant, "review-c", "reviewer"),
+    [digest(key("0"))]: claims(tenant, "escalation", "reviewer"),
     [digest(key("f"))]: claims(tenant, "settings", "module-admin"),
   });
   await provision(db, { tenants: [{
@@ -427,6 +428,7 @@ test("two-stage approvals hand work to the final reviewer without applying effec
       subject("review-a", "First reviewer", grants("reviewer", "shared")),
       subject("review-b", "Final reviewer", grants("reviewer", "shared")),
       subject("review-c", "Alternate reviewer", grants("reviewer", "shared")),
+      subject("escalation", "Escalation reviewer", grants("reviewer", "shared")),
     ],
   }] });
   const policy = (revision, routes, finalRoutes) =>
@@ -449,8 +451,18 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   assert.deepEqual(deadlinePolicy.body.user.entities[0].approvalHours, hourLimits);
   assert.equal((await setHours(configured.body.revision, hourLimits)).status, 409);
   assert.deepEqual((await setHours(deadlinePolicy.body.revision, hourLimits)).body.revision, deadlinePolicy.body.revision);
+  const escalate = (revision, reviewerId, entityId = "shared", account = "f") =>
+    action(account, revision, "set-approval-escalation", { entityId, reviewerId });
+  assert.equal(deadlinePolicy.body.user.entities[0].escalationReviewer, "");
+  assert.equal((await escalate(deadlinePolicy.body.revision, "operator")).status, 400);
+  assert.equal((await escalate(deadlinePolicy.body.revision, "escalation", "other")).status, 403);
+  assert.equal((await escalate(deadlinePolicy.body.revision, "escalation", "shared", "a")).status, 403);
+  const escalatedPolicy = await escalate(deadlinePolicy.body.revision, "escalation");
+  assert.equal(escalatedPolicy.body.user.entities[0].escalationReviewer, "escalation");
+  assert.equal((await escalate(deadlinePolicy.body.revision, "escalation")).status, 409);
+  assert.deepEqual((await escalate(escalatedPolicy.body.revision, "escalation")).body.revision, escalatedPolicy.body.revision);
   const channels = { entityId: "shared", channels: ["email"] };
-  const notifications = await action("f", deadlinePolicy.body.revision, "set-notification-policy", channels);
+  const notifications = await action("f", escalatedPolicy.body.revision, "set-notification-policy", channels);
   assert.equal((await action("a", null, "set-notification-preference", channels)).status, 200);
   const hired = await action("a", notifications.body.revision, "staff", employee(company, "Fictional employee"));
   const person = hired.body.data.staff[0];
@@ -463,6 +475,7 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   const originalTask = (await request("c")).body.workspace.inbox[0];
   assert.equal(Date.parse(originalTask.dueAt), Date.parse(submittedAt) + 24 * 3600000);
   assert.equal(originalTask.overdue, false);
+  assert.deepEqual((await request("0")).body.workspace.inbox, []);
   const legacyOrigin = "2026-01-02T10:00:00.000Z";
   await db.tx(async (tx) => {
     const saved = await tx.get("SELECT content FROM tickyone_company_workspace WHERE tenant_id=? AND entity_id='shared'", [tenant]);
@@ -476,6 +489,26 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   const olderTask = (await request("c")).body.workspace.inbox[0];
   assert.equal(olderTask.dueAt, "2026-01-03T10:00:00.000Z");
   assert.equal(olderTask.overdue, true);
+  assert.equal(olderTask.escalation, undefined);
+  const [firstAlert] = (await request("0")).body.workspace.inbox;
+  assert.deepEqual([firstAlert.escalation, firstAlert.stage, firstAlert.record, firstAlert.overdue, firstAlert.actions],
+    [true, "first", decision.id, true, []]);
+  assert.equal(firstAlert.dueAt, olderTask.dueAt);
+  assert.equal((await request("0")).body.data.leave[0].reviewAllowed, false);
+  assert.deepEqual((await request("a")).body.workspace.inbox, []);
+  const dismissal = { id: firstAlert.id, company };
+  assert.equal((await action("d", null, "inbox-read", dismissal)).status, 404);
+  assert.equal((await action("0", submitted.body.revision, "approve", decision)).status, 403);
+  assert.equal((await action("0", null, "inbox-read", dismissal)).body.workspace.inbox[0].read, true);
+  assert.equal((await request("0")).body.workspace.inbox[0].read, true);
+  await provision(db, { tenants: [{ id: tenant, name: "Sample two-stage group", entities: [], subjects: [
+    subject("escalation", "Escalation reviewer", [], false),
+  ] }] });
+  assert.equal((await request("0")).status, 403);
+  assert.equal((await action("0", null, "inbox-read", dismissal)).status, 403);
+  await provision(db, { tenants: [{ id: tenant, name: "Sample two-stage group", entities: [], subjects: [
+    subject("escalation", "Escalation reviewer", grants("reviewer", "shared")),
+  ] }] });
   assert.equal((await request("d")).body.workspace.inbox.length, 0);
   assert.equal((await action("d", submitted.body.revision, "approve", decision)).status, 403);
   const preliminary = await action("c", submitted.body.revision, "approve", decision);
@@ -487,15 +520,29 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   assert.equal(finalTask.stage, "final");
   assert.equal(finalTask.overdue, false);
   assert.equal(Date.parse(finalTask.dueAt), Date.parse(preliminary.body.data.leave[0].firstApproval.at) + 24 * 3600000);
+  assert.deepEqual((await request("0")).body.workspace.inbox, []);
+  assert.equal((await action("0", null, "inbox-read", dismissal)).status, 404);
   assert.equal((await request("d")).body.data.leave[0].reviewAllowed, true);
   assert.equal((await action("c", preliminary.body.revision, "approve", decision)).status, 403);
   assert.equal((await action("d", submitted.body.revision, "approve", decision)).status, 409);
   const reassigned = await policy(preliminary.body.revision, routes, { ...finalRoutes, leave: "review-c" });
   assert.equal((await request("d")).body.workspace.inbox.length, 0);
   assert.equal((await request("e")).body.workspace.inbox[0].stage, "final");
+  await db.tx(async (tx) => {
+    const saved = await tx.get("SELECT content FROM tickyone_company_workspace WHERE tenant_id=? AND entity_id='shared'", [tenant]);
+    const snapshot = JSON.parse(saved.content);
+    snapshot.leave[0].firstApproval.at = legacyOrigin;
+    await tx.run("UPDATE tickyone_company_workspace SET content=? WHERE tenant_id=? AND entity_id='shared'",
+      [JSON.stringify(snapshot), tenant]);
+  });
+  const [finalAlert] = (await request("0")).body.workspace.inbox;
+  assert.equal(finalAlert.stage, "final");
+  assert.equal(finalAlert.read, false);
+  assert.notEqual(finalAlert.id, firstAlert.id);
   const approved = await action("e", reassigned.body.revision, "approve", decision);
   assert.equal(approved.body.data.leave[0].status, "Approved");
   assert.equal(approved.body.data.leave[0].reviewerId, "review-c");
+  assert.deepEqual((await request("0")).body.workspace.inbox, []);
   const [notice] = (await request("a")).body.workspace.inbox;
   assert.deepEqual(notice.deliveries, [{ channel: "email", status: "queued" }]);
   assert.equal(notice.dueAt, undefined);
@@ -525,6 +572,9 @@ test("two-stage approvals hand work to the final reviewer without applying effec
   assert.equal(settled.body.data.staff[0].status, "Separated");
   assert.equal(settled.body.data.events.filter(({ action }) => action === "approval-first").length, 3);
   assert.equal(settled.body.data.events.filter(({ action }) => action === "approval-deadline").length, 2);
-  const reset = await policy(settled.body.revision, {}, {});
+  assert.equal(settled.body.data.events.filter(({ action }) => action === "approval-escalation").length, 1);
+  const off = await escalate(settled.body.revision, "");
+  assert.equal(off.body.user.entities[0].escalationReviewer, "");
+  const reset = await policy(off.body.revision, {}, {});
   assert.deepEqual(reset.body.user.entities[0].finalApprovalRoutes, {});
 });

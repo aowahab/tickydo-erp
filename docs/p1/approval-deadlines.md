@@ -2,6 +2,8 @@
 
 **Approval routing → Edit deadlines** sets a time limit for a company's leave, payroll, or exit clearance reviews. Each limit takes a whole number of elapsed hours from 1 to 720. Enter zero to turn off the deadline for that workflow. A private company starts with deadlines off.
 
+The [next increment](approval-escalation.md) provides an in-app alert for a company's designated escalation reviewer.
+
 | Requirements | Status | Implementation and evidence | Open work |
 | --- | --- | --- | --- |
 | A01, C02, E01, E02, E03 · Company policy and deadlines | Verified locally | The company-scoped administrator saves per-workflow hours using its current revision. Ordinary HR or reviewer accounts cannot change the policy. SQLite tests exercise validation, all three workflows, turning off a deadline, and the audit event. | Business-hour calendars, escalation and delegation |

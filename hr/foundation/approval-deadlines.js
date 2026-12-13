@@ -39,7 +39,7 @@ async function dueDates(tx, tenantId, entity, items, data, now) {
     const hours = entity.approvalHours[moduleForData(list)];
     if (!hours) continue;
     const records = new Map(data[list].map((record) => [record.id, record]));
-    const tasks = items.filter((item) => item.list === list && item.actions.length);
+    const tasks = items.filter((item) => item.list === list && (item.actions.length || item.escalation));
     const origins = new Map();
     const older = tasks.filter((item) => item.stage !== "final" && !records.get(item.record)?.submittedAt);
     for (let start = 0; start < older.length; start += 100) {

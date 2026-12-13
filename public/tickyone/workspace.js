@@ -73,7 +73,12 @@ const TickyWorkspace = (() => {
     return Number.isFinite(due.getTime()) ? { dueAt: due.toISOString(), overdue: due.getTime() <= now } : null;
   }
 
-  function inbox(data, user, resolveReview = () => ({})) {
+  function withApprovalDeadline(item, deadline) {
+    if (!item.escalation) return { ...item, ...deadline };
+    return deadline?.overdue ? { ...item, ...deadline, id: item.id + ":" + deadline.dueAt } : null;
+  }
+
+  function inbox(data, user, resolveReview = () => ({}), resolveEscalation = () => "") {
     const review = ["reviewer", "demo"].includes(user.role);
     const employees = new Map(data.staff.map((person) => [person.id, person]));
     return REVIEWS.flatMap(({ list, title, detail, actions }) => data[list].flatMap((row) => {
@@ -81,21 +86,25 @@ const TickyWorkspace = (() => {
       const person = employees.get(row.employee);
       if (person?.company !== row.company) return [];
       const { reviewerId, stage } = resolveReview(moduleForData(list), row);
-      const actionable = row.status === "Pending" && review && (!reviewerId || reviewerId === user.subjectId) &&
-        (!own || user.role === "demo");
+      const canSeeReview = row.status === "Pending" && review && (!own || user.role === "demo");
+      const actionable = canSeeReview && (!reviewerId || reviewerId === user.subjectId);
+      const escalated = canSeeReview && reviewerId && user.subjectId && reviewerId !== user.subjectId &&
+        resolveEscalation(row.company) === user.subjectId;
       const personal = user.role === "employee" && list === "leave";
       const decision = row.status !== "Pending" && (own || personal || user.role === "demo");
-      if (!actionable && !decision) return [];
+      if (!actionable && !decision && !escalated) return [];
       return [{
-        id: noticeId(list, row), list, title, detail: detail(row),
+        id: escalated ? ["escalation", list, row.id, stage || "single", reviewerId, user.subjectId].join(":") : noticeId(list, row),
+        list, title, detail: detail(row),
         employee: person.code + " · " + person.name, company: row.company,
-        record: row.id, status: row.status, ...(actionable && stage ? { stage } : {}),
+        record: row.id, status: row.status, ...((actionable || escalated) && stage ? { stage } : {}),
+        ...(escalated ? { escalation: true } : {}),
         actions: actionable ? actions.map(([key, label]) => [key, reviewLabel(label, stage)]) : [],
       }];
     }));
   }
 
   return { ids, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
-    isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, catalogue, project, inbox };
+    isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, withApprovalDeadline, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;
