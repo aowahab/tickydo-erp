@@ -65,12 +65,15 @@ async function manage(tx, kind, claims, body) {
     WHERE g.tenant_id=? AND g.subject_id=? AND s.enabled=1`, [tenantId, subjectId]);
   if (!administrator) throw new AppError(403, "Access denied.");
   if (body.action === "list-access") return memberAccess.list(tx, tenantId, body.values);
+  let issuedCredential;
   if (writing) {
     const membershipChange = memberAccess.actions.includes(body.action);
     if (!membershipChange && !Object.hasOwn(creationActions, body.action)) throw new AppError(403, "Organization administration access only.");
     if (body.revision?.organization !== tenant.org_revision) throw new AppError(409, "Organization changed. Refresh and retry.");
-    const changed = membershipChange ? await memberAccess.change(tx, claims, administrator.name, body.action, body.values)
-      : await create(tx, claims, administrator.name, body);
+    const { changed, issuedCredential: issued } = membershipChange
+      ? await memberAccess.change(tx, claims, administrator.name, body.action, body.values)
+      : { changed: await create(tx, claims, administrator.name, body) };
+    issuedCredential = issued;
     if (changed) {
       const updated = await tx.get(`UPDATE tickyone_tenant SET org_revision=org_revision+1
         WHERE id=? AND org_revision=? RETURNING org_revision`, [tenantId, tenant.org_revision]);
@@ -85,7 +88,8 @@ async function manage(tx, kind, claims, body) {
     data.companies.push({ id: entity.id, company: entity.name });
   }
   return { user: { name: administrator.name, role, subjectId, tenant: { id: tenant.id, name: tenant.name }, entities },
-    revision: { organization: tenant.org_revision }, data, workspace: { apps: [], inbox: [] } };
+    revision: { organization: tenant.org_revision }, data, workspace: { apps: [], inbox: [] },
+    ...(issuedCredential ? { issuedCredential } : {}) };
 }
 
 module.exports = { sites, manage };

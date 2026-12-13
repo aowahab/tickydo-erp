@@ -3,6 +3,7 @@
 const HR = require("../../public/tickyone/model");
 const { roleIsValid, validId } = require("./policy");
 const moduleSelection = require("./modules");
+const accessKeys = require("./access-keys");
 
 function id(value, description) {
   if (!validId(value)) throw new Error("Invalid " + description + " ID");
@@ -47,13 +48,16 @@ async function organization(tx, tenant, entity) {
 async function membership(tx, tenant, person) {
   const subjectId = id(person.id, "subject");
   if (person.enabled !== undefined && typeof person.enabled !== "boolean") throw new Error("Invalid subject enabled flag");
+  const grants = list(person.grants, "grants");
+  const formerLinks = await tx.all(`SELECT entity_id,employee_id FROM tickyone_grant
+    WHERE tenant_id=? AND subject_id=? AND role='employee'`, [tenant, subjectId]);
   await tx.run(`INSERT INTO tickyone_subject (tenant_id,id,name,enabled) VALUES (?,?,?,?)
     ON CONFLICT (tenant_id,id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled`,
   [tenant, subjectId, label(person.name), person.enabled === false ? 0 : 1]);
   await tx.run("DELETE FROM tickyone_grant WHERE tenant_id=? AND subject_id=?", [tenant, subjectId]);
   await tx.run("DELETE FROM tickyone_module_admin_grant WHERE tenant_id=? AND subject_id=?", [tenant, subjectId]);
   await tx.run("DELETE FROM tickyone_tenant_admin_grant WHERE tenant_id=? AND subject_id=?", [tenant, subjectId]);
-  for (const grant of list(person.grants, "grants")) {
+  for (const grant of grants) {
     if (!roleIsValid(grant.role)) throw new Error("Invalid grant role");
     if (grant.role === "tenant-admin") {
       if (grant.entityId !== undefined || grant.employeeId !== undefined) throw new Error("Tenant administrators use a tenant-level grant");
@@ -79,6 +83,11 @@ async function membership(tx, tenant, person) {
     await tx.run("INSERT INTO tickyone_grant (tenant_id,subject_id,entity_id,role,employee_id) VALUES (?,?,?,?,?)",
       [tenant, subjectId, entityId, grant.role, grant.employeeId || null]);
   }
+  if (formerLinks.some(({ entity_id, employee_id }) => !grants.some((grant) =>
+    grant.role === "employee" && grant.entityId === entity_id && grant.employeeId === employee_id))) {
+    await accessKeys.revokeRole(tx, tenant, subjectId, "employee");
+  }
+  await accessKeys.revokeUnused(tx, tenant, subjectId, person.enabled !== false);
 }
 
 async function provision(db, manifest) {

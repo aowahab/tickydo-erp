@@ -1,10 +1,10 @@
 "use strict";
 
 const { AppError } = require("../../lib/errors");
-const { validId, safeLabel } = require("./policy");
+const { validId, safeLabel, companyRoles } = require("./policy");
+const accessKeys = require("./access-keys");
 
-const roles = ["module-admin", "hr", "reviewer", "employee"];
-const actions = ["create-user", "set-user-state", "set-company-grants"];
+const actions = ["create-user", "set-user-state", "set-company-grants", "issue-access-key", "revoke-access-key"];
 const pageSize = 30;
 
 async function audit(tx, claims, actorName, subject, entityId, action, details) {
@@ -28,7 +28,7 @@ async function changeGrants(tx, claims, actor, user, values) {
   const { tenantId } = claims;
   const { entityId, employeeCode } = values;
   const selected = values.roles;
-  if (!Array.isArray(selected) || selected.some((role) => !roles.includes(role)) || new Set(selected).size !== selected.length) {
+  if (!Array.isArray(selected) || selected.some((role) => !companyRoles.includes(role)) || new Set(selected).size !== selected.length) {
     throw new AppError(400, "Choose valid company roles.");
   }
   const entity = validId(entityId) && await tx.get(`SELECT 1 AS found FROM tickyone_company_workspace
@@ -64,6 +64,8 @@ async function changeGrants(tx, claims, actor, user, values) {
         [tenantId, entityId, user.id, role, role === "employee" ? employeeId : null]);
     }
   }
+  if (existingEmployee && existingEmployee !== employeeId) await accessKeys.revokeRole(tx, tenantId, user.id, "employee");
+  await accessKeys.revokeUnused(tx, tenantId, user.id, Boolean(user.enabled));
   await audit(tx, claims, actor, user.id, entityId, "company-grants", {
     before: before.sort(), after: [...selected].sort(), employeeLinkChanged: (existingEmployee ?? null) !== employeeId,
   });
@@ -78,15 +80,28 @@ async function change(tx, claims, actor, action, values = {}) {
     const name = safeLabel(values.name);
     await tx.run("INSERT INTO tickyone_subject (tenant_id,id,name,enabled) VALUES (?,?,?,1)", [tenantId, id, name]);
     await audit(tx, claims, actor, id, null, "user-created", {});
-    return true;
+    return { changed: true };
   }
   const user = await target(tx, tenantId, values.subjectId);
-  if (action === "set-company-grants") return changeGrants(tx, claims, actor, user, values);
+  if (action === "set-company-grants") return { changed: await changeGrants(tx, claims, actor, user, values) };
+  if (action === "issue-access-key") {
+    const issuedCredential = await accessKeys.issue(tx, claims, user, values);
+    await audit(tx, claims, actor, user.id, null, "key-issued", {
+      id: issuedCredential.id, role: issuedCredential.role, expiresAt: issuedCredential.expiresAt,
+    });
+    return { changed: true, issuedCredential };
+  }
+  if (action === "revoke-access-key") {
+    const revoked = await accessKeys.revoke(tx, tenantId, user.id, values.keyId);
+    await audit(tx, claims, actor, user.id, null, "key-revoked", revoked);
+    return { changed: true };
+  }
   if (typeof values.enabled !== "boolean") throw new AppError(400, "Choose whether the user is enabled.");
-  if (Boolean(user.enabled) === values.enabled) return false;
+  if (Boolean(user.enabled) === values.enabled) return { changed: false };
   await tx.run("UPDATE tickyone_subject SET enabled=? WHERE tenant_id=? AND id=?", [values.enabled ? 1 : 0, tenantId, user.id]);
+  if (!values.enabled) await accessKeys.revokeUnused(tx, tenantId, user.id, false);
   await audit(tx, claims, actor, user.id, null, values.enabled ? "user-enabled" : "user-disabled", {});
-  return true;
+  return { changed: true };
 }
 
 async function list(tx, tenantId, values = {}) {
@@ -106,7 +121,7 @@ async function list(tx, tenantId, values = {}) {
     ${cursor ? "AND (s.name>? OR (s.name=? AND s.id>?))" : ""}
     ORDER BY s.name,s.id LIMIT ${pageSize + 1}`, args);
   const people = rows.slice(0, pageSize).map((user) => ({
-    id: user.id, name: user.name, enabled: Boolean(user.enabled), administrator: Boolean(user.administrator), grants: [],
+    id: user.id, name: user.name, enabled: Boolean(user.enabled), administrator: Boolean(user.administrator), grants: [], activeKeys: [],
   }));
   if (people.length) {
     const ids = people.map(({ id }) => id);
@@ -117,6 +132,10 @@ async function list(tx, tenantId, values = {}) {
       WHERE tenant_id=? AND subject_id IN (${inList}) ORDER BY entity_id,role`, [tenantId, ...ids, tenantId, ...ids]);
     const byId = new Map(people.map((user) => [user.id, user]));
     for (const grant of memberships) byId.get(grant.subject_id).grants.push({ entityId: grant.entity_id, role: grant.role });
+    const keys = await tx.all(`SELECT id,role,expires_at AS "expiresAt",subject_id FROM tickyone_access_key
+      WHERE tenant_id=? AND subject_id IN (${inList}) AND revoked_at IS NULL AND expires_at>? ORDER BY role`,
+    [tenantId, ...ids, new Date().toISOString()]);
+    for (const { subject_id, ...key } of keys) byId.get(subject_id).activeKeys.push(key);
   }
   const recent = await tx.all(`SELECT e.action,e.entity_id AS "entityId",e.at,e.actor_name AS actor,s.name AS subject
     FROM tickyone_access_event e JOIN tickyone_subject s ON s.tenant_id=e.tenant_id AND s.id=e.subject_id

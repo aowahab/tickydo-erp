@@ -13,6 +13,7 @@ const deadlines = require("./approval-deadlines");
 const escalation = require("./approval-escalation");
 const auditHistory = require("./audit-history");
 const organization = require("./organization");
+const accessKeys = require("./access-keys");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -322,11 +323,16 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) return response(400, { error: "Invalid request." });
   try {
-    const claims = verifyKey(headers.authorization);
+    const issuedDigest = accessKeys.issuedKeyDigest(headers.authorization);
+    const configured = issuedDigest ? null : verifyKey(headers.authorization);
     const db = await openDatabase();
     const result = await db.tx(async (tx) => {
+      const claims = configured || await accessKeys.resolve(tx, issuedDigest);
+      if (!claims) throw new AppError(403, "Access denied.");
       if (claims.role === "tenant-admin") return organization.manage(tx, db.kind, claims, body);
       const context = await access(tx, claims, db.kind, body.action);
+      // Recheck issued credentials after acquiring the tenant lock used by access changes.
+      if (issuedDigest && !await accessKeys.resolve(tx, issuedDigest)) throw new AppError(403, "Access denied.");
       if (body.action === "list-audit") return auditHistory.list(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);

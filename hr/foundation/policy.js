@@ -3,7 +3,8 @@
 const { createHash } = require("node:crypto");
 const { AppError } = require("../../lib/errors");
 
-const ROLES = ["hr", "reviewer", "employee", "module-admin", "tenant-admin"];
+const companyRoles = ["module-admin", "hr", "reviewer", "employee"];
+const ROLES = [...companyRoles, "tenant-admin"];
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const roleIsValid = (role) => ROLES.includes(role);
 const validId = (id) => typeof id === "string" && ID.test(id);
@@ -27,4 +28,4 @@ function verifyKey(authorization) {
   return { tenantId: entry.tenantId, subjectId: entry.subjectId, role: entry.role };
 }
 
-module.exports = { validId, safeLabel, roleIsValid, verifyKey };
+module.exports = { validId, safeLabel, companyRoles, roleIsValid, verifyKey };

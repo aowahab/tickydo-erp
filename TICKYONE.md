@@ -20,3 +20,4 @@
 - [P1 SQLite backup and recovery rehearsal](docs/p1/sqlite-recovery.md)
 - [P1 tenant organization administration](docs/p1/tenant-organization.md)
 - [P1 people and company access administration](docs/p1/member-access.md)
+- [P1 expiring member access keys](docs/p1/issued-access.md)

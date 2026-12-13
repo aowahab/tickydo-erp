@@ -57,7 +57,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id),
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
-      "011-notification-runs", "012-tenant-organization", "013-tenant-member-access"]);
+      "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -783,4 +783,62 @@ test("tenant administrators provision and revoke scoped company roles while prot
   assert.equal((await request("e")).status, 200);
   assert.equal((await list("f")).body.recent.filter(({ action }) => action === "company-grants").length, 2);
   assert.deepEqual((await list("b")).body.recent, []);
+});
+
+test("issued keys expire, rotate, stay tenant-scoped, and never appear in lists", async () => {
+  const tenant = "key-alpha";
+  const db = await database();
+  const administrator = subject("settings", "Synthetic admin", [{ role: "tenant-admin" }]);
+  const operator = subject("operator", "Synthetic operator", grants("hr", "shared"));
+  const group = { ...beta, id: tenant, subjects: [administrator, operator] };
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("f"))]: claims(tenant, "settings", "tenant-admin"),
+    [digest(key("b"))]: claims("key-beta", "settings", "tenant-admin"),
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+  });
+  await provision(db, { tenants: [group, { ...group, id: "key-beta" }] });
+  const call = (authorization) => handle({
+    method: "POST", headers: { authorization: "Bearer " + authorization, "content-type": "application/json" }, body: {},
+  });
+  const issue = (revision, fields = {}) => action("f", revision, "issue-access-key", { subjectId: "operator", role: "hr", days: 1, ...fields });
+  const initial = (await request("f")).body.revision;
+  assert.equal((await issue(initial, { days: 31 })).status, 400);
+  assert.equal((await issue(initial, { role: "reviewer" })).status, 400);
+  assert.equal((await issue(initial, { subjectId: "settings" })).status, 403);
+  const issued = await issue(initial);
+  assert.equal(issued.status, 200);
+  const first = issued.body.issuedCredential;
+  assert.equal(issued.headers["Cache-Control"], "no-store");
+  assert.match(first.key, /^tky_[0-9a-f]{64}$/);
+  assert.equal((await call(first.key)).body.user.tenant.id, tenant);
+  const stored = await db.get("SELECT digest FROM tickyone_access_key WHERE tenant_id=? AND id=?", [tenant, first.id]);
+  assert.equal(stored.digest, digest("Bearer " + first.key));
+  const listed = (await request("f", { action: "list-access", values: { query: "operator" } })).body;
+  assert.deepEqual(listed.people[0].activeKeys, [{ id: first.id, role: first.role, expiresAt: first.expiresAt }]);
+  assert.ok(!JSON.stringify(listed).includes(first.key));
+  const otherRevision = (await request("b")).body.revision;
+  const wrongTenant = await action("b", otherRevision, "revoke-access-key", { subjectId: "operator", keyId: first.id });
+  assert.equal(wrongTenant.status, 404);
+
+  const rotated = await issue(issued.body.revision);
+  const second = rotated.body.issuedCredential;
+  assert.equal((await call(first.key)).status, 403);
+  assert.equal((await call(second.key)).status, 200);
+  await db.run("UPDATE tickyone_access_key SET expires_at=? WHERE tenant_id=? AND id=?",
+    ["2020-01-01T00:00:00.000Z", tenant, second.id]);
+  assert.equal((await call(second.key)).status, 403);
+  const third = await issue(rotated.body.revision);
+  const revoked = await action("f", third.body.revision, "revoke-access-key", { subjectId: "operator", keyId: third.body.issuedCredential.id });
+  assert.equal(revoked.status, 200);
+  assert.equal((await call(third.body.issuedCredential.key)).status, 403);
+
+  const fourth = await issue(revoked.body.revision);
+  const disabled = await action("f", fourth.body.revision, "set-user-state", { subjectId: "operator", enabled: false });
+  assert.equal(disabled.status, 200);
+  const enabled = await action("f", disabled.body.revision, "set-user-state", { subjectId: "operator", enabled: true });
+  assert.equal(enabled.status, 200);
+  assert.equal((await call(fourth.body.issuedCredential.key)).status, 403);
+  assert.equal((await request("a")).status, 200);
+  const audit = await db.all("SELECT details FROM tickyone_access_event WHERE tenant_id=?", [tenant]);
+  assert.ok(!JSON.stringify(audit).includes("tky_"));
 });

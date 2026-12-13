@@ -2,6 +2,8 @@
 
 **People & access** lets a tenant administrator create a stable user identity, grant company roles, and enable or disable the user. An employee self-service grant is linked to an employee by a company-scoped code lookup. The role screen displays access assignments and audit activity. It does not return employee-profile or salary data.
 
+The [next increment](issued-access.md) adds expiring credentials for members whose company roles have already been granted.
+
 | Requirements | Status | Implementation and evidence | Open work |
 | --- | --- | --- | --- |
 | C01, E01, E02, E03, E04 · Delegated access management | Verified locally in SQLite | Tenant administrators can administer company grants for HR, reviewer, module administrator, and employee roles. They cannot modify tenant administrators or grant the tenant-admin role. Tests cover company separation, protected users, disabled accounts, employee self-service mapping, and no-op saves. | Enterprise SSO, governed access requests, centralized lifecycle tooling |

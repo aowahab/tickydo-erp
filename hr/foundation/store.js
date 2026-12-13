@@ -17,6 +17,7 @@ const MIGRATIONS = [
   { id: "011-notification-runs", statements: require("./migrations/011-notification-runs") },
   { id: "012-tenant-organization", statements: require("./migrations/012-tenant-organization") },
   { id: "013-tenant-member-access", statements: require("./migrations/013-tenant-member-access") },
+  { id: "014-issued-access", statements: require("./migrations/014-issued-access") },
 ];
 let ready;
 

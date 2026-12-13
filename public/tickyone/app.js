@@ -138,6 +138,7 @@ const demoMembers = [
 const demoAccessEvents = [];
 const companyRoleNames = { "module-admin": "Module administrator", hr: "HR operator", reviewer: "Reviewer", employee: "Employee self-service" };
 let accessQuery = "";
+let issuedPreview = null;
 const demoHoursFor = (name) => demoApprovalHours.get(name) || { leave: 24 };
 const deadlineFormat = new Intl.DateTimeFormat("en-GB", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Dhaka",
@@ -212,6 +213,8 @@ async function request(secret, body) {
   const result = await privateRequest(secret, body);
   ({ data: db, user, revision, workspace } = result);
   token = secret;
+  issuedPreview = null;
+  return result;
 }
 
 function logDemoConfiguration(company, action, beforeModules, afterModules) {
@@ -222,7 +225,7 @@ function logDemoConfiguration(company, action, beforeModules, afterModules) {
 }
 async function save(action, values) {
   if (action === "inbox-read" && !workspace) sandboxRead.add(values.id);
-  else if (token) await request(token, { action, values, revision });
+  else if (token) return request(token, { action, values, revision });
   else {
     const module = TickyWorkspace.moduleFor(action);
     if (module && !enabled(module, values.company)) throw Error("App unavailable for this company.");
@@ -785,6 +788,28 @@ function peopleAccess(tools) {
     }
     accessQuery = clean;
   }), "primary"));
+  if (issuedPreview) {
+    const { key, name, role, expiresAt } = issuedPreview;
+    const input = el("input");
+    input.value = key;
+    input.readOnly = true;
+    const status = el("output");
+    view.append(el("article", el("h2", "New access key for " + name),
+      el("p", companyRoleNames[role] + " · Expires " + deadlineFormat.format(new Date(expiresAt)) + " (Dhaka)"),
+      el("label", "Copy this key now. It is shown once.", input),
+      box("actions", btn("Copy key", async () => {
+        try {
+          await navigator.clipboard.writeText(key);
+          status.textContent = "Key copied.";
+        } catch {
+          input.select();
+          status.textContent = "Key selected. Use your device's copy action.";
+        }
+      }), btn("Dismiss key", () => {
+        issuedPreview = null;
+        render();
+      })), status));
+  }
 
   const query = el("input");
   query.type = "search";
@@ -829,12 +854,37 @@ function peopleAccess(tools) {
           }
         }, companyNames.get(entityId) + " · Leave the employee code blank to keep an existing link.");
     });
+    const roles = [...new Set(person.grants.map(({ role }) => role))];
+    const issue = token && person.enabled && roles.length ? btn("Issue access key", () => modal(
+      "Issue access key for " + person.name,
+      [
+        ["role", "Role", roles.map((id) => [id, companyRoleNames[id]])],
+        ["days", "Expires in", [["1", "1 day"], ["7", "7 days"], ["30", "30 days"]], "7"],
+      ],
+      async ({ role, days }) => {
+        const result = await save("issue-access-key", { subjectId: person.id, role, days: Number(days) });
+        issuedPreview = { ...result.issuedCredential, name: person.name };
+      },
+      "Issuing a new key for this role revokes any previous issued key for the same role.",
+    )) : null;
+    const keys = (person.activeKeys || []).map((credential) => el("li", box("line",
+      el("p", companyRoleNames[credential.role] + " key · Expires " + deadlineFormat.format(new Date(credential.expiresAt)) + " (Dhaka)"),
+      btn("Revoke key", async () => {
+        try {
+          await save("revoke-access-key", { subjectId: person.id, keyId: credential.id });
+          render();
+        } catch (error) {
+          alert(error.message);
+        }
+      }))));
     return el("article",
       box("line", el("h2", person.name), el("em", person.administrator ? "Tenant administrator" : person.enabled ? "Enabled" : "Disabled")),
       el("p", person.grants.filter(({ entityId }) => companyNames.has(entityId))
         .map(({ entityId, role }) => companyNames.get(entityId) + " · " + companyRoleNames[role]).join(" / ") ||
         (person.administrator ? "Managed through provisioning." : "No company access in this selection.")),
-      person.administrator ? null : box("actions", changeState, entities.length ? [el("label", "Company for " + person.name, pick), editRoles] : null));
+      person.administrator ? null : box("actions", changeState,
+        entities.length ? [el("label", "Company for " + person.name, pick), editRoles] : null, issue),
+      keys.length ? el("ul", keys) : null);
   };
   let sequence = 0;
   async function load(cursors) {
@@ -901,6 +951,7 @@ function render() {
     navigation.CONTROL = [...(navigation.CONTROL || []), "Audit history"];
   }
   if (!Object.values(navigation).flat().includes(page)) page = tenantAdmin ? "Organization" : admin ? "Module settings" : "Apps";
+  if (page !== "People & access") issuedPreview = null;
   const nav = $("nav");
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {
