@@ -9,8 +9,11 @@ const TickyWorkspace = (() => {
     { id: "development", name: "Development", pages: ["Training", "Performance"], employee: ["Training", "Performance"], actions: ["learn", "complete", "goals", "appraise"], data: ["learn", "goals"] },
     { id: "exits", name: "Exits", pages: ["Exits"], employee: [], actions: ["exit", "settle"], data: ["exit"] },
     { id: "audit", name: "Audit", pages: ["Audit"], employee: [], actions: [], data: ["events"] },
+    { id: "notices", name: "Notices", pages: ["Notices"], employee: ["Notices"],
+      actions: ["notice-create", "notice-edit", "notice-publish", "notice-archive"], data: [], optional: true },
   ];
   const ids = APPS.map(({ id }) => id);
+  const defaultIds = APPS.filter(({ optional }) => !optional).map(({ id }) => id);
   const moduleFor = (action) => APPS.find(({ actions }) => actions.includes(action))?.id;
   const moduleForData = (key) => APPS.find(({ data }) => data.includes(key))?.id;
   const channels = { email: "Email", sms: "SMS" };
@@ -121,7 +124,7 @@ const TickyWorkspace = (() => {
     }));
   }
 
-  return { ids, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
+  return { ids, defaultIds, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
     isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, withApprovalDeadline,
     configurationActions, auditCsv, catalogue, project, inbox };
 })();

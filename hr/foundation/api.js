@@ -15,6 +15,7 @@ const auditHistory = require("./audit-history");
 const organization = require("./organization");
 const accessKeys = require("./access-keys");
 const workspaceSearch = require("./workspace-search");
+const notices = require("./notices");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -280,6 +281,10 @@ async function write(tx, claims, context, body) {
     throw new AppError(403, "App unavailable for this company.");
   }
   requireRevision(body, entity);
+  if (workspaceApps.moduleFor(body.action) === "notices") {
+    await notices.change(tx, claims, context.actor.name, entity, body.action, body.values);
+    return;
+  }
   const snapshot = contentFor(entity);
   const values = { ...body.values, company: entity.id };
   const reviewList = workspaceApps.reviewList(body.action);
@@ -337,6 +342,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "list-audit") return auditHistory.list(tx, claims, context.workspaces, body.values);
       if (body.action === "search-workspace") return workspaceSearch.list(claims, context.workspaces, body.values,
         (workspace) => scopedData(claims, context, workspace));
+      if (body.action === "list-notices") return notices.list(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);
       return read(tx, claims, context);

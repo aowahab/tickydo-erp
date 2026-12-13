@@ -136,6 +136,11 @@ const demoMembers = [
   { id: "sample-reviewer", name: "Sample reviewer", enabled: true, administrator: false, grants: [] },
 ];
 const demoAccessEvents = [];
+const demoNotices = [{
+  id: "sample-notice", company: "Delta Foods", title: "Dhaka office safety briefing",
+  body: "The next safety briefing is in the training room. Please bring your employee badge.",
+  status: "published", createdAt: new Date().toISOString(), publishedAt: new Date().toISOString(), endsOn: null,
+}];
 const companyRoleNames = { "module-admin": "Module administrator", hr: "HR operator", reviewer: "Reviewer", employee: "Employee self-service" };
 let accessQuery = "";
 let issuedPreview = null;
@@ -161,7 +166,7 @@ const demoChosen = (name, recipient = "") =>
     .filter((channel) => demoAvailable(name).includes(channel));
 const enabled = (module, entity) => {
   const modules = workspace ? user.entities.find(({ name }) => name === entity)?.modules
-    : (user.role === "demo" && demoModules.get(entity)?.modules) || TickyWorkspace.ids;
+    : user.role === "demo" ? demoModules.get(entity)?.modules || TickyWorkspace.ids : TickyWorkspace.defaultIds;
   return Boolean(modules?.includes(module));
 };
 const rows = (k) => {
@@ -277,9 +282,9 @@ function modal(title, fields, submit, summary = "") {
   const form = el("form", el("h2", title), el("p", summary));
   const error = el("output");
   for (const [name, label, type = "text", value, optional = false] of fields) {
-    const input = Array.isArray(type) ? select(type, value) : el("input");
+    const input = Array.isArray(type) ? select(type, value) : el(type === "textarea" ? "textarea" : "input");
     if (!Array.isArray(type)) {
-      input.type = type;
+      if (type !== "textarea") input.type = type;
       if (type === "checkbox") {
         input.checked = value;
         input.value = "on";
@@ -969,6 +974,72 @@ function workspaceSearch() {
   load();
 }
 
+function noticeBoard(tools) {
+  const manage = ["hr", "demo"].includes(user.role);
+  const companyOptions = companies().filter((name) => enabled("notices", name));
+  const results = el("div");
+  view.append(results);
+  const changed = async (action, values) => {
+    if (token) return save(action, values);
+    const record = demoNotices.find(({ id }) => id === values.id);
+    const fields = { title: values.title?.trim(), body: values.body?.trim(), endsOn: values.endsOn || null };
+    if (["notice-create", "notice-edit"].includes(action) &&
+      (!fields.title || fields.title.length > 120 || !fields.body || fields.body.length > 3000)) {
+      throw Error("Enter a title and a message of up to 3,000 characters.");
+    }
+    if (action === "notice-create") demoNotices.unshift({
+      ...fields, id: crypto.randomUUID(), status: "draft", company: values.company, createdAt: new Date().toISOString(),
+    });
+    else if (action === "notice-edit") Object.assign(record, fields);
+    else if (action === "notice-archive") record.status = "archived";
+    else {
+      if (record.endsOn && record.endsOn < today) throw Error("Choose an end date that has not passed.");
+      Object.assign(record, { status: "published", publishedAt: new Date().toISOString() });
+    }
+  };
+  const edit = (record) => modal(record ? "Edit notice" : "Draft notice", [
+    ...(!record ? [["company", "Company", companyOptions]] : []),
+    ["title", "Title", "text", record?.title],
+    ["body", "Message", "textarea", record?.body],
+    ["endsOn", "Last day to display (Dhaka)", "date", record?.endsOn, true],
+  ], (fields) => changed(record ? "notice-edit" : "notice-create", { ...fields, ...(record ? { id: record.id, company: record.company } : {}) }));
+  if (manage && companyOptions.length) tools.append(btn("Draft notice", () => edit(), "primary"));
+
+  const card = (record) => {
+    const description = [record.company];
+    if (record.publishedAt) description.push(deadlineFormat.format(new Date(record.publishedAt)) + " (Dhaka)");
+    if (record.endsOn) description.push("Through " + record.endsOn);
+    const badge = record.status === "published" && record.endsOn && record.endsOn < today ? "expired" : record.status;
+    const transition = (label, action) => btn(label, () => modal(label, [],
+      () => changed(action, { id: record.id, company: record.company }), record.title));
+    const message = el("p", record.body);
+    message.className = "notice-copy";
+    return el("article", box("line", el("h2", record.title), manage ? el("em", badge) : null),
+      el("p", description.join(" · ")), message,
+      manage ? box("actions",
+        record.status === "draft" ? [btn("Edit notice", () => edit(record)), transition("Publish", "notice-publish")] : null,
+        record.status !== "archived" ? transition("Archive", "notice-archive") : null) : null);
+  };
+  async function load(cursors) {
+    results.replaceChildren(el("p", "Loading notices…"));
+    try {
+      const cursor = cursors.at(-1);
+      const entityId = workspace && company ? user.entities.find(({ name }) => name === company)?.id : undefined;
+      const { entries, next } = token
+        ? await privateRequest(token, { action: "list-notices", values: { entityId, cursor } })
+        : { entries: demoNotices.filter((record) => companyOptions.includes(record.company)), next: null };
+      if (!results.isConnected) return;
+      results.replaceChildren(...(entries.length ? entries.map(card) : [el("p", "No notices in this selection.")]));
+      if (next || cursors.length > 1) results.append(box("actions",
+        cursors.length > 1 ? btn("Previous page", () => load(cursors.slice(0, -1))) : null,
+        next ? btn("Next page", () => load([...cursors, next])) : null));
+    } catch (error) {
+      if (results.isConnected) results.replaceChildren(el("p", error.message));
+    }
+  }
+  load([null]);
+}
+
 function render() {
   const tenantAdmin = user.role === "tenant-admin";
   const admin = tenantAdmin || user.role === "module-admin";
@@ -985,10 +1056,10 @@ function render() {
   document.body.dataset.brand = branding.theme;
   document.title = brandTitle === "TickyOne" ? "TickyOne · Group HR" : brandTitle + " · TickyOne";
   const companiesInView = company ? [company] : allCompanies;
-  const apps = (workspace?.apps || TickyWorkspace.catalogue(user.role, TickyWorkspace.ids))
+  const apps = (workspace?.apps || TickyWorkspace.catalogue(user.role, demoSettings ? TickyWorkspace.ids : TickyWorkspace.defaultIds))
     .filter(({ id }) => !scopedApps || companiesInView.some((name) => enabled(id, name)));
   const fullCompanyView = !admin && allCompanies.filter((name) => !company || name === company)
-    .every((name) => TickyWorkspace.ids.every((id) => enabled(id, name)));
+    .every((name) => TickyWorkspace.defaultIds.every((id) => enabled(id, name)));
   const navigation = tenantAdmin ? { ADMINISTRATION: ["Organization", "People & access"] }
     : admin ? { ADMINISTRATION: ["Module settings", "Approval routing", "Delivery monitor", "Audit history"] }
     : scopedApps
@@ -1003,6 +1074,9 @@ function render() {
   if (canSetNotifications) navigation.WORKSPACE.push("Notifications");
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
+  if (demoSettings && apps.some(({ id }) => id === "notices") && !Object.values(navigation).flat().includes("Notices")) {
+    navigation.WORKSPACE.push("Notices");
+  }
   if (demoSettings || (workspace && ["hr", "reviewer"].includes(user.role) && apps.some(({ id }) => id === "audit"))) {
     navigation.CONTROL = [...(navigation.CONTROL || []), "Audit history"];
   }
@@ -1093,6 +1167,8 @@ function render() {
     peopleAccess(tools);
   } else if (page === "Search") {
     workspaceSearch();
+  } else if (page === "Notices") {
+    noticeBoard(tools);
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");

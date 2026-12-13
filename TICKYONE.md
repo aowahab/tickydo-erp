@@ -22,3 +22,4 @@
 - [P1 people and company access administration](docs/p1/member-access.md)
 - [P1 expiring member access keys](docs/p1/issued-access.md)
 - [Role-scoped workspace search](docs/p1/workspace-search.md)
+- [Workplace notices](docs/p2/notices.md)

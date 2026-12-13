@@ -1,6 +1,6 @@
 "use strict";
 
-const { ids } = require("../../public/tickyone/workspace");
+const { ids, defaultIds } = require("../../public/tickyone/workspace");
 const { AppError } = require("../../lib/errors");
 const { advanceCompanyRevision } = require("./store");
 
@@ -12,7 +12,7 @@ function normalize(modules) {
   return ids.filter((id) => modules.includes(id));
 }
 
-const selected = (serialized) => serialized === null ? ids : normalize(JSON.parse(serialized));
+const selected = (serialized) => serialized === null ? defaultIds : normalize(JSON.parse(serialized));
 
 async function update(tx, tenantId, entity, desired) {
   if (desired.length === entity.modules.length && desired.every((id) => entity.modules.includes(id))) {

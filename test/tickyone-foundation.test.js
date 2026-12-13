@@ -57,7 +57,8 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id),
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
-      "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access"]);
+      "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
+      "015-workplace-notices"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -882,4 +883,50 @@ test("workspace search respects company, role and module scope before ranking re
   await provision(db, { tenants: [{ ...group, entities: [{ ...group.entities[0], modules: ["people"] }], subjects: [] }] });
   assert.deepEqual((await search("a", "Search Candidate")).body.results, []);
   assert.deepEqual((await search("a", "2026-11")).body.results, []);
+});
+
+test("workplace notices publish, expire and archive within the enabled company", async () => {
+  const tenant = "notice-alpha";
+  const db = await database();
+  const group = { ...alpha, id: tenant, subjects: [
+    ...alpha.subjects, subject("settings", "Sample settings", grants("module-admin", "shared")),
+  ] };
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("f"))]: claims(tenant, "settings", "module-admin"),
+    [digest(key("b"))]: claims("notice-beta", "operator", "hr"),
+  });
+  await provision(db, { tenants: [group, { ...beta, id: "notice-beta", entities: [{ ...beta.entities[0], modules: ["notices"] }] }] });
+  const company = "Shared Company";
+  const list = (account, values = {}) => request(account, { action: "list-notices", values });
+  const publishedValues = { company, title: "নিরাপত্তা সভা", body: "Bring your ID.\nTraining room.", endsOn: "2099-01-01" };
+  assert.equal((await list("a")).status, 403);
+  assert.equal((await action("a", { shared: 0 }, "notice-create", publishedValues)).status, 403);
+  const enabled = await action("f", { shared: 0 }, "set-modules", { entityId: "shared", modules: ["notices", "audit"] });
+  assert.equal(enabled.status, 200);
+  const draft = await action("a", enabled.body.revision, "notice-create", publishedValues);
+  assert.equal(draft.status, 200);
+  const [created] = (await list("a")).body.entries;
+  assert.equal(created.status, "draft");
+  assert.deepEqual((await list("c")).body.entries, []);
+  assert.deepEqual((await list("b")).body.entries, []);
+  assert.equal((await list("a", { entityId: "retail" })).status, 403);
+  const edit = await action("a", draft.body.revision, "notice-edit", { ...publishedValues, id: created.id, body: "Updated message\nSecond line" });
+  assert.equal(edit.status, 200);
+  assert.equal((await action("a", draft.body.revision, "notice-publish", { company, id: created.id })).status, 409);
+  assert.equal((await action("c", edit.body.revision, "notice-publish", { company, id: created.id })).status, 403);
+  assert.equal((await action("b", (await request("b")).body.revision, "notice-publish", { company, id: created.id })).status, 404);
+  const published = await action("a", edit.body.revision, "notice-publish", { company, id: created.id });
+  assert.equal(published.status, 200);
+  const [visible] = (await list("c")).body.entries;
+  assert.equal(visible.body, "Updated message\nSecond line");
+  assert.equal(visible.status, "published");
+  assert.equal((await action("a", published.body.revision, "notice-edit", { ...publishedValues, id: created.id })).status, 409);
+  await db.run("UPDATE tickyone_notice SET ends_on='2020-01-01' WHERE tenant_id=? AND entity_id='shared' AND id=?", [tenant, created.id]);
+  assert.deepEqual((await list("c")).body.entries, []);
+  const archived = await action("a", published.body.revision, "notice-archive", { company, id: created.id });
+  assert.equal(archived.status, 200);
+  assert.equal((await list("a")).body.entries[0].status, "archived");
+  assert.equal(archived.body.data.events.filter(({ action }) => action.startsWith("notice-")).length, 4);
 });
