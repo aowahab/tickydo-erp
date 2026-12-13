@@ -12,6 +12,7 @@ const routing = require("./approval-routing");
 const deadlines = require("./approval-deadlines");
 const escalation = require("./approval-escalation");
 const auditHistory = require("./audit-history");
+const organization = require("./organization");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -149,19 +150,6 @@ async function manageSettings(tx, claims, context, body) {
   };
 }
 
-async function locations(tx, tenantId, entity, role) {
-  if (role === "employee") return [];
-  const rows = await tx.all(`SELECT s.id,s.name,d.id AS department_id,d.name AS department
-    FROM tickyone_site s LEFT JOIN tickyone_department d ON d.tenant_id=s.tenant_id AND d.entity_id=s.entity_id AND d.site_id=s.id
-    WHERE s.tenant_id=? AND s.entity_id=? ORDER BY s.name,d.name`, [tenantId, entity]);
-  const sites = new Map();
-  for (const row of rows) {
-    if (!sites.has(row.id)) sites.set(row.id, { id: row.id, name: row.name, departments: [] });
-    if (row.department_id) sites.get(row.id).departments.push({ id: row.department_id, name: row.department });
-  }
-  return [...sites.values()];
-}
-
 const actorFor = (claims, name, workspace) => ({
   name, role: claims.role, subjectId: claims.subjectId, company: workspace.id, employeeId: workspace.employee_id,
 });
@@ -233,7 +221,7 @@ async function read(tx, claims, context) {
     }
     entities.push({
       id: workspace.id, name: workspace.name, modules: workspace.modules, branding: workspace.branding,
-      sites: await locations(tx, claims.tenantId, workspace.id, claims.role),
+      sites: claims.role === "employee" ? [] : await organization.sites(tx, claims.tenantId, workspace.id),
       ...(claims.role === "reviewer" ? {
         reviewWorkflows: Object.keys(workspaceApps.approvalWorkflows)
           .filter((module) => !workspace.approvalRoutes[module] || workspace.approvalRoutes[module] === claims.subjectId ||
@@ -304,7 +292,7 @@ async function write(tx, claims, context, body) {
   }
   let assignment;
   if (body.action === "staff") {
-    const sites = await locations(tx, claims.tenantId, entity.id, claims.role);
+    const sites = claims.role === "employee" ? [] : await organization.sites(tx, claims.tenantId, entity.id);
     const site = sites.find(({ name }) => name === values.site?.trim?.());
     const department = site?.departments.find(({ name }) => name === values.department?.trim?.());
     if (!site || !department) throw new AppError(400, "Choose a site and department configured for this company.");
@@ -337,6 +325,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
     const claims = verifyKey(headers.authorization);
     const db = await openDatabase();
     const result = await db.tx(async (tx) => {
+      if (claims.role === "tenant-admin") return organization.manage(tx, db.kind, claims, body);
       const context = await access(tx, claims, db.kind, body.action);
       if (body.action === "list-audit") return auditHistory.list(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);

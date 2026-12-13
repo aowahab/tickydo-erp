@@ -18,6 +18,7 @@ const TickyWorkspace = (() => {
   const configurationActions = [
     "module-selection", "notification-channels", "company-branding",
     "approval-routing", "approval-deadline", "approval-escalation",
+    "organization-company", "organization-site", "organization-department",
   ];
   function normalizeBranding({ displayName, theme }) {
     if (typeof displayName !== "string" || typeof theme !== "string" || !Object.hasOwn(themes, theme)) return null;

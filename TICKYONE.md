@@ -18,3 +18,4 @@
 - [P1 delivery monitor and local recurring job](docs/p1/delivery-operations.md)
 - [P1 audit history and CSV](docs/p1/audit-history.md)
 - [P1 SQLite backup and recovery rehearsal](docs/p1/sqlite-recovery.md)
+- [P1 tenant organization administration](docs/p1/tenant-organization.md)

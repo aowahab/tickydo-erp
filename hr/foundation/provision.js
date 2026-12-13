@@ -52,8 +52,14 @@ async function membership(tx, tenant, person) {
   [tenant, subjectId, label(person.name), person.enabled === false ? 0 : 1]);
   await tx.run("DELETE FROM tickyone_grant WHERE tenant_id=? AND subject_id=?", [tenant, subjectId]);
   await tx.run("DELETE FROM tickyone_module_admin_grant WHERE tenant_id=? AND subject_id=?", [tenant, subjectId]);
+  await tx.run("DELETE FROM tickyone_tenant_admin_grant WHERE tenant_id=? AND subject_id=?", [tenant, subjectId]);
   for (const grant of list(person.grants, "grants")) {
     if (!roleIsValid(grant.role)) throw new Error("Invalid grant role");
+    if (grant.role === "tenant-admin") {
+      if (grant.entityId !== undefined || grant.employeeId !== undefined) throw new Error("Tenant administrators use a tenant-level grant");
+      await tx.run("INSERT INTO tickyone_tenant_admin_grant (tenant_id,subject_id) VALUES (?,?)", [tenant, subjectId]);
+      continue;
+    }
     const entityId = id(grant.entityId, "grant entity");
     const workspace = await tx.get(`SELECT ${grant.role === "employee" ? "content" : "revision"}
       FROM tickyone_company_workspace WHERE tenant_id=? AND entity_id=?`, [tenant, entityId]);
@@ -82,7 +88,7 @@ async function provision(db, manifest) {
       const tenantId = id(tenant.id, "tenant");
       // The tenant row locks changes to grants against requests using those grants.
       await tx.run(`INSERT INTO tickyone_tenant (id,name) VALUES (?,?)
-        ON CONFLICT (id) DO UPDATE SET name=excluded.name`, [tenantId, label(tenant.name)]);
+        ON CONFLICT (id) DO UPDATE SET name=excluded.name,org_revision=tickyone_tenant.org_revision+1`, [tenantId, label(tenant.name)]);
       for (const entity of list(tenant.entities, "entities")) await organization(tx, tenantId, entity);
       for (const person of list(tenant.subjects, "subjects")) await membership(tx, tenantId, person);
     }

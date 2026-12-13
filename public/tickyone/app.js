@@ -130,6 +130,7 @@ const demoFinalRoutes = new Map();
 const demoApprovalHours = new Map();
 const demoEscalation = new Map();
 const demoConfigurationEvents = [];
+const demoSites = new Map();
 const demoHoursFor = (name) => demoApprovalHours.get(name) || { leave: 24 };
 const deadlineFormat = new Intl.DateTimeFormat("en-GB", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Dhaka",
@@ -710,8 +711,59 @@ function auditBrowser() {
   load(fields(), [null]);
 }
 
+function sandboxSites(companyName) {
+  if (!demoSites.has(companyName)) {
+    const sites = new Map();
+    for (const staff of db.staff.filter((person) => person.company === companyName)) {
+      if (!sites.has(staff.site)) sites.set(staff.site, { id: staff.site, name: staff.site, departments: [] });
+      const site = sites.get(staff.site);
+      if (!site.departments.some(({ name }) => name === staff.department)) {
+        site.departments.push({ id: staff.department, name: staff.department });
+      }
+    }
+    demoSites.set(companyName, [...sites.values()]);
+  }
+  return demoSites.get(companyName);
+}
+
+function organizationAdmin(tools) {
+  const entities = workspace ? user.entities : db.companies.map(({ id, company: name }) => ({ id, name, sites: sandboxSites(name) }));
+  const create = (caption, action, fields = {}, demoCreate) => btn(caption, () => modal(caption, [["name", "Name"]],
+    async ({ name }) => {
+      const clean = name.trim().normalize("NFC");
+      if (!clean || clean.length > 120 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(clean)) throw Error("Use a name of 1 to 120 characters on a single line.");
+      if (token) await save(action, { ...fields, name: clean });
+      else await demoCreate(clean);
+      if (action === "create-entity") company = clean;
+    }), "primary");
+  tools.append(create("Add company", "create-entity", {}, async (name) => {
+    await save("company", { company: name });
+    logDemoConfiguration(name, "organization-company");
+  }));
+  if (!entities.length) view.append(el("article", el("p", "Add a company to set up its sites and departments.")));
+  for (const entity of entities) {
+    if (company && company !== entity.name) continue;
+    const addSite = create("Add site", "create-site", { entityId: entity.id }, (name) => {
+      if (entity.sites.some((site) => site.name === name)) throw Error("A site with this name already exists.");
+      entity.sites.push({ id: crypto.randomUUID(), name, departments: [] });
+      logDemoConfiguration(entity.name, "organization-site");
+    });
+    view.append(el("article", box("line", el("h2", entity.name), addSite),
+      entity.sites.length ? el("ul", entity.sites.map((site) => {
+        const addDepartment = create("Add department", "create-department", { entityId: entity.id, siteId: site.id }, (name) => {
+          if (site.departments.some((department) => department.name === name)) throw Error("A department with this name already exists.");
+          site.departments.push({ id: crypto.randomUUID(), name });
+          logDemoConfiguration(entity.name, "organization-department");
+        });
+        return el("li", box("line", el("strong", site.name), addDepartment), el("p",
+          site.departments.map(({ name }) => name).join(" · ") || "No departments yet."));
+      })) : el("p", "No sites yet.")));
+  }
+}
+
 function render() {
-  const admin = user.role === "module-admin";
+  const tenantAdmin = user.role === "tenant-admin";
+  const admin = tenantAdmin || user.role === "module-admin";
   const demoSettings = user.role === "demo";
   const canSetNotifications = demoSettings || (workspace && ["hr", "employee", "reviewer"].includes(user.role));
   const scopedApps = workspace || (demoSettings && demoModules.size > 0);
@@ -727,9 +779,10 @@ function render() {
   const companiesInView = company ? [company] : allCompanies;
   const apps = (workspace?.apps || TickyWorkspace.catalogue(user.role, TickyWorkspace.ids))
     .filter(({ id }) => !scopedApps || companiesInView.some((name) => enabled(id, name)));
-  const fullCompanyView = allCompanies.filter((name) => !company || name === company)
+  const fullCompanyView = !admin && allCompanies.filter((name) => !company || name === company)
     .every((name) => TickyWorkspace.ids.every((id) => enabled(id, name)));
-  const navigation = admin ? { ADMINISTRATION: ["Module settings", "Approval routing", "Delivery monitor", "Audit history"] }
+  const navigation = tenantAdmin ? { ADMINISTRATION: ["Organization"] }
+    : admin ? { ADMINISTRATION: ["Module settings", "Approval routing", "Delivery monitor", "Audit history"] }
     : scopedApps
     ? {
         WORKSPACE: ["Apps", "Inbox", ...(user.role === "employee" ? ["Self-service"] : []), ...(demoSettings ? ["Module settings"] : [])],
@@ -740,11 +793,11 @@ function render() {
       ? { PERSONAL: ["Apps", "Inbox", "Self-service", "Leave", "Attendance", "Payslips", "Training", "Performance"] }
       : { WORKSPACE: ["Apps", "Inbox", ...(demoSettings ? ["Module settings"] : [])], ...groups };
   if (canSetNotifications) navigation.WORKSPACE.push("Notifications");
-  if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor");
+  if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization");
   if (demoSettings || (workspace && ["hr", "reviewer"].includes(user.role) && apps.some(({ id }) => id === "audit"))) {
     navigation.CONTROL = [...(navigation.CONTROL || []), "Audit history"];
   }
-  if (!Object.values(navigation).flat().includes(page)) page = admin ? "Module settings" : "Apps";
+  if (!Object.values(navigation).flat().includes(page)) page = tenantAdmin ? "Organization" : admin ? "Module settings" : "Apps";
   const nav = $("nav");
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {
@@ -771,7 +824,7 @@ function render() {
     el(
       "p",
       token
-        ? [user.tenant?.name, user.name, admin ? "Module administrator" : user.role].filter(Boolean).join(" · ")
+        ? [user.tenant?.name, user.name, tenantAdmin ? "Tenant administrator" : admin ? "Module administrator" : user.role].filter(Boolean).join(" · ")
         : "Sandbox · Fictional data only · This tab",
     ),
     token
@@ -823,6 +876,8 @@ function render() {
   const directory = page === "Employees";
   if (page === "Module settings") {
     moduleSettings();
+  } else if (page === "Organization") {
+    organizationAdmin(tools);
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");

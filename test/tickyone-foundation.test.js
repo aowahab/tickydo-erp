@@ -57,7 +57,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
   assert.deepEqual((await db.all("SELECT id FROM tickyone_migration ORDER BY id")).map(({ id }) => id),
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
-      "011-notification-runs"]);
+      "011-notification-runs", "012-tenant-organization"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -672,4 +672,58 @@ test("audit history paginates authorized companies and CSV protects spreadsheet 
   const csv = auditCsv([{ at: happenedAt, actor: " =1+1", company: 'Sample, "quoted"', record: "\t123" }]);
   assert.match(csv, /"Sample, ""quoted""","' =1\+1"/);
   assert.match(csv, /"'\t123"/);
+});
+
+test("tenant administration creates an isolated company, site, and department without workforce access", async () => {
+  const tenant = "org-alpha";
+  const admin = subject("administrator", "Sample organization administrator", [{ role: "tenant-admin" }]);
+  const db = await database();
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("org-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "operator", "module-admin"),
+    [digest(key("f"))]: claims(tenant, "administrator", "tenant-admin"),
+  });
+  const first = { id: tenant, name: "Sample organization", entities: [], subjects: [admin] };
+  await provision(db, { tenants: [
+    first, { ...beta, id: "org-beta", entities: [entity("external", "Shared Company")],
+      subjects: [subject("operator", "Other group operator", grants("hr", "external"))] },
+  ] });
+  const initial = (await request("f")).body;
+  assert.deepEqual(initial.user.entities, []);
+  assert.equal((await action("f", initial.revision, "staff", {})).status, 403);
+  const company = "Shared Company";
+  const created = await action("f", initial.revision, "create-entity", { name: "  " + company + "  " });
+  assert.equal(created.status, 200);
+  const [one] = created.body.user.entities;
+  assert.equal(one.name, company);
+  assert.equal((await action("f", initial.revision, "create-entity", { name: "Stale" })).status, 409);
+  assert.equal((await action("f", created.body.revision, "create-entity", { name: company })).status, 409);
+  assert.equal((await action("f", created.body.revision, "create-site", { entityId: "external", name: "Cross-tenant" })).status, 404);
+  const site = await action("f", created.body.revision, "create-site", { entityId: one.id, name: "Head Office" });
+  assert.equal(site.status, 200);
+  const [head] = site.body.user.entities[0].sites;
+  const department = await action("f", site.body.revision, "create-department", {
+    entityId: one.id, siteId: head.id, name: "Operations",
+  });
+  assert.equal(department.status, 200);
+  assert.equal(department.body.user.entities[0].sites[0].departments[0].name, "Operations");
+  assert.equal((await action("f", department.body.revision, "create-department", {
+    entityId: one.id, siteId: "hq", name: "Foreign site",
+  })).status, 404);
+  assert.equal((await request("a")).status, 403);
+  await provision(db, { tenants: [{ ...first, subjects: [subject("operator", "Scoped operator",
+    [...grants("hr", one.id), ...grants("module-admin", one.id)])] }] });
+  const adminView = (await request("f")).body;
+  assert.equal((await action("f", department.body.revision, "create-entity", { name: "Stale after provisioning" })).status, 409);
+  assert.equal((await action("c", adminView.revision, "create-entity", { name: "Unpermitted" })).status, 403);
+  const hr = (await request("a")).body;
+  const hired = await action("a", hr.revision, "staff", employee(company, "Synthetic locally hired"));
+  assert.equal(hired.status, 200);
+  assert.deepEqual((await request("f")).body.data.staff, []);
+  assert.deepEqual((await request("b")).body.data.staff, []);
+  const { body: audit } = await request("c", { action: "list-audit", values: { category: "configuration" } });
+  assert.deepEqual(audit.entries.map(({ action }) => action).sort(), ["organization-company", "organization-department", "organization-site"]);
+  await provision(db, { tenants: [{ ...first, subjects: [{ ...admin, grants: [] }] }] });
+  assert.equal((await request("f")).status, 403);
 });
