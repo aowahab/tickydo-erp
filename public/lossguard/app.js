@@ -15,7 +15,7 @@ const number = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
 const when = new Intl.DateTimeFormat('en-BD', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Dhaka' });
 const money = (value) => `৳${number.format(value / 100)}`;
 const formatDate = (value) => when.format(new Date(value));
-const state = { demo: true, sandbox: false, data: null, example: null, page: 0 };
+const state = { demo: true, demoEdited: false, data: null, example: null, page: 0 };
 const SANDBOX_KEY = 'lossguard-demo-cases';
 let noticeTimer;
 
@@ -144,14 +144,12 @@ function showImports() {
 function render(data, demo) {
   state.data = data;
   state.demo = demo;
-  $('#mode').textContent = state.sandbox ? 'Fictional sample data · demo session' : 'Fictional sample data';
   $('#mode').hidden = !demo;
   $('#sample-workspace').hidden = demo || !data.cases.some((item) => item.sample);
-  $('#switch').textContent = demo ? 'Open workspace' : 'View demo';
+  $('#switch').hidden = !demo;
   $('#switch').disabled = false;
-  const demoButton = $('#demo-sign-in');
-  demoButton.hidden = !demo || !state.example.demoEnabled;
-  demoButton.textContent = state.sandbox ? 'End demo' : 'Sign in to demo';
+  $('#back-to-demo').hidden = demo;
+  $('#demo-reset').hidden = !demo || !state.demoEdited;
   showOverview();
   showCases();
   showImports();
@@ -173,6 +171,7 @@ async function openWorkspace() {
       resetFilters();
       render(data, false);
       if (state.importAfterLogin) openImport();
+      else $('#back-to-demo').focus();
       state.importAfterLogin = false;
       return;
     }
@@ -238,14 +237,13 @@ function sandboxData(cases) {
 
 function showDemo() {
   let cases = state.example.cases;
-  if (state.sandbox) {
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(SANDBOX_KEY));
-      if (Array.isArray(saved)) cases = saved;
-    } catch {
-      // The demo also works in browsers that disable session storage.
-    }
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(SANDBOX_KEY));
+    if (Array.isArray(saved)) cases = saved;
+  } catch {
+    // The demo also works in browsers that disable session storage.
   }
+  state.demoEdited = cases !== state.example.cases;
   render(sandboxData(cases), true);
 }
 
@@ -268,6 +266,7 @@ function saveDemoCase(item, fields) {
   const event = { kind: changes.length ? 'Case updated' : 'Note added', note, actor: 'Demo user', at: new Date().toISOString(), changes };
   const saved = { ...item, ...updated, history: [...item.history, event] };
   const cases = state.data.cases.map((entry) => entry.id === item.id ? saved : entry);
+  state.demoEdited = true;
   try { sessionStorage.setItem(SANDBOX_KEY, JSON.stringify(cases)); } catch { /* Keep changes in memory. */ }
   render(sandboxData(cases), true);
   return saved;
@@ -291,7 +290,7 @@ function caseForm(item) {
     message.textContent = '';
     try {
       const updates = Object.fromEntries(new FormData(form));
-      if (state.demo && state.sandbox) {
+      if (state.demo) {
         renderCase(saveDemoCase(item, updates));
         notify('Demo case saved in this tab.');
         return;
@@ -332,8 +331,8 @@ function renderCase(item) {
         node('div', {}, node('small', {}, 'Recovered'), node('strong', {}, money(item.recovered)))),
       node('section', { class: 'drawer-section' }, node('h3', {}, 'Why this was flagged'), node('p', {}, item.explanation)),
       node('section', { class: 'drawer-section' }, node('h3', {}, 'Source evidence'), ...item.evidence.map(evidenceDetails)),
-      state.demo && !state.sandbox ? node('p', { class: 'demo-note' }, 'Sign in to the demo to assign cases, record recovery and add notes.') :
-        node('section', { class: 'drawer-section' }, node('h3', {}, 'Update case'), caseForm(item)),
+      node('section', { class: 'drawer-section' }, node('h3', {}, 'Update case'),
+        ...(state.demo ? [node('p', { class: 'case-meta' }, 'Demo changes stay in this browser tab.')] : []), caseForm(item)),
       node('section', { class: 'drawer-section' }, node('h3', {}, 'Activity trail'), node('ol', { class: 'timeline' }, ...timeline))
     )
   );
@@ -391,50 +390,13 @@ workspaceMenu.addEventListener('keydown', (event) => {
     workspaceSummary.focus({ preventScroll: true });
   }
 });
-$('#switch').addEventListener('click', () => {
-  if (state.demo) {
-    void openWorkspace();
-  } else {
-    resetFilters();
-    showDemo();
-  }
-});
-$('#demo-sign-in').addEventListener('click', async (evt) => {
-  if (!state.sandbox) {
-    $('#demo-login-form').reset();
-    $('#demo-login-error').textContent = '';
-    $('#demo-login-dialog').showModal();
-    return;
-  }
-  const button = evt.currentTarget;
-  button.disabled = true;
-  try {
-    await api('/api/lossguard/demo/logout', 'POST', {});
-    state.sandbox = false;
-    try { sessionStorage.removeItem(SANDBOX_KEY); } catch { /* No saved changes to clear. */ }
-    resetFilters();
-    showDemo();
-  } catch (error) {
-    notify(error.message, true);
-  } finally {
-    button.disabled = false;
-  }
-});
-$('#demo-login-form').addEventListener('submit', async (evt) => {
-  evt.preventDefault();
-  const button = evt.submitter;
-  button.disabled = true;
-  $('#demo-login-error').textContent = '';
-  try {
-    await api('/api/lossguard/demo/login', 'POST', Object.fromEntries(new FormData(evt.currentTarget)));
-    state.sandbox = true;
-    $('#demo-login-dialog').close();
-    showDemo();
-  } catch (error) {
-    $('#demo-login-error').textContent = error.message;
-  } finally {
-    button.disabled = false;
-  }
+$('#switch').addEventListener('click', openWorkspace);
+$('#demo-reset').addEventListener('click', () => {
+  try { sessionStorage.removeItem(SANDBOX_KEY); } catch { /* No saved changes to clear. */ }
+  state.demoEdited = false;
+  resetFilters();
+  render(state.example, true);
+  notify('Demo changes reset.');
 });
 $('#import-sign-in').addEventListener('click', () => {
   $('#import-dialog').close();
@@ -455,6 +417,7 @@ $('#login-form').addEventListener('submit', async (event) => {
     resetFilters();
     render(data, false);
     if (openUpload) openImport();
+    else $('#back-to-demo').focus();
   } catch (error) {
     $('#login-error').textContent = error.message;
   } finally {
@@ -511,7 +474,6 @@ $('#scan').addEventListener('click', async (event) => {
 async function start() {
   try {
     state.example = await api('/api/lossguard/demo');
-    state.sandbox = state.example.demoAuthenticated;
     showDemo();
     window.dispatchEvent(new Event('hashchange'));
   } catch (error) {

@@ -22,8 +22,8 @@
       <summary>Workspace</summary>
       <div class="workspace-menu-panel">
         <a href="/lossguard/enterprise">Group workspace</a>
-        <button id="switch" type="button" disabled>Open workspace</button>
-        <button id="demo-sign-in" type="button" hidden>Sign in to demo</button>
+        <button id="switch" type="button" disabled>Private workspace</button>
+        <button id="demo-reset" type="button" hidden>Reset demo changes</button>
       </div>
     </details>
   </aside>
@@ -33,6 +33,7 @@
       <section id="overview" aria-labelledby="overview-title">
         <header class="intro">
           <div>
+            <a id="back-to-demo" class="back-link" href="/lossguard" hidden><span aria-hidden="true">←</span> Back to demo</a>
             <h1 id="overview-title">Loss overview</h1>
             <p id="mode" hidden>Fictional sample data</p>
             <p id="sample-workspace" hidden>Totals include fictional sample cases.</p>
@@ -102,7 +103,7 @@
         <p class="form-error" id="import-error" role="alert"></p>
         <button class="button primary" id="upload-submit" type="submit">Upload and scan</button>
       </form>
-      <div id="import-auth" hidden><p>Open your workspace to import files. The public demo uses fictional data.</p><button class="button primary" id="import-sign-in" type="button">Open workspace</button></div>
+      <div id="import-auth" hidden><p>Use your private workspace to upload files.</p><button class="button primary" id="import-sign-in" type="button">Private workspace</button></div>
     </div>
   </dialog>
 
@@ -112,15 +113,6 @@
       <label id="username-label">Username<input id="username" name="username" autocomplete="username"></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
       <p class="form-error" id="login-error" role="alert"></p>
-      <button class="button primary" type="submit">Sign in</button>
-    </form>
-  </dialog>
-  <dialog id="demo-login-dialog" class="modal" aria-labelledby="demo-login-title">
-    <form id="demo-login-form" class="modal-content">
-      <header class="modal-header"><div><h2 id="demo-login-title">Sign in to demo</h2><p>Practice with fictional cases. Changes stay in this tab.</p></div><button class="button icon close" type="button" data-close aria-label="Close">×</button></header>
-      <label>Demo username<input name="username" autocomplete="username" inputmode="numeric" required></label>
-      <label>Demo password<input name="password" type="password" autocomplete="current-password" inputmode="numeric" required></label>
-      <p class="form-error" id="demo-login-error" role="alert"></p>
       <button class="button primary" type="submit">Sign in</button>
     </form>
   </dialog>

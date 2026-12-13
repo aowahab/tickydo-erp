@@ -181,7 +181,6 @@ test('AI reviews send only anonymous case facts, require opt-in and cache author
   const sample = await call('/sample?reporting=BDT');
   assert.equal(sample.body.cases.every((item) => item.insight.method === 'ai-sample'), true);
   assert.equal(sample.body.converted.complete, true);
-  assert.equal((await handle({ method: 'POST', url: '/api/lossguard/demo/archive-check', headers: { 'content-type': 'application/json' } })).status, 401);
   const report = await call('/report?company=north', 'group-cfo');
   const item = report.body.cases.find((entry) => entry.category === 'invoice');
   const path = '/company/north/case/' + item.id + '/insight';

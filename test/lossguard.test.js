@@ -46,7 +46,6 @@ test('imports all six rules, deduplicates retries, and keeps an auditable recove
 
 test('keeps private case data behind the ERP session and offers an isolated public demo', async () => {
   process.env.APP_PASSWORD = 'test-workspace-password';
-  process.env.LOSSGUARD_DEMO_ACCESS = 'test-demo-credentials';
   try {
     const request = (path) => handle({ method: 'GET', url: path });
     assert.equal((await request('/api/lossguard')).status, 401);
@@ -54,20 +53,11 @@ test('keeps private case data behind the ERP session and offers an isolated publ
     assert.equal(example.status, 200);
     assert.equal(example.body.totals.exposure, 750_000_000);
     assert.equal(example.body.cases.every(({ evidence }) => evidence[0].source.filename === 'lossguard-sample.csv'), true);
-    assert.equal(example.body.demoAuthenticated, false);
-    const login = await handle({
+    assert.equal(example.headers['Set-Cookie'], undefined);
+    assert.equal((await handle({
       method: 'POST', url: '/api/lossguard/demo/login', headers: { 'content-type': 'application/json' },
-      body: { username: 'test-demo-credentials', password: 'test-demo-credentials' }, secure: true,
-    });
-    assert.equal(login.status, 200);
-    const cookie = login.headers['Set-Cookie'].split(';')[0];
-    const demoRequest = await handle({ method: 'GET', url: '/api/lossguard/demo', headers: { cookie } });
-    assert.equal(demoRequest.body.demoAuthenticated, true);
-    for (const copy of [cookie, cookie.replace('lossguard_demo', 'erp_session')]) {
-      assert.equal((await handle({ method: 'GET', url: '/api/lossguard', headers: { cookie: copy } })).status, 401);
-    }
+    })).status, 404);
   } finally {
     delete process.env.APP_PASSWORD;
-    delete process.env.LOSSGUARD_DEMO_ACCESS;
   }
 });

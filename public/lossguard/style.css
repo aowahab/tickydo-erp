@@ -55,6 +55,9 @@ section[id] { scroll-margin-top: 16px; }
 .intro { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 23px; }
 .intro h1 { font-size: clamp(32px, 4vw, 46px); line-height: 1.07; letter-spacing: -.07em; font-weight: 750; }
 .intro p { margin-top: 9px; color: var(--muted); }
+.back-link { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; color: #096455; font-size: 13px; font-weight: 650; text-decoration: none; }
+.back-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.intro .back-link { margin-bottom: 4px; }
 .button { display: inline-flex; justify-content: center; align-items: center; gap: 7px; border: 1px solid transparent; border-radius: 8px; padding: 8px 13px; color: var(--text); font-weight: 650; white-space: nowrap; text-decoration: none; }
 .button.primary { border-color: #096657; color: #fff; background: #096c5d; }
 .button.primary:not(:disabled):hover { background: #07594d; }
@@ -130,7 +133,7 @@ dialog::backdrop { background: #102d2568; }
 .upload input { width: 100%; }
 .form-error { color: #913624; font-weight: 600; font-size: 12px; margin: 6px 0; }
 .form-error:empty { display: none; }
-#login-form label, #demo-login-form label, .case-form label { display: grid; gap: 5px; font-weight: 650; font-size: 12px; }
+#login-form label, .case-form label { display: grid; gap: 5px; font-weight: 650; font-size: 12px; }
 #import-auth .button, .case-form .button { margin-top: 10px; }
 
 .drawer { width: min(520px, 100vw); height: 100dvh; max-height: none; max-width: 100vw; margin: 0 0 0 auto; inset: 0 0 0 auto; overflow: auto; }
