@@ -17,3 +17,4 @@
 - [P1 escalation delivery queue](docs/p1/escalation-delivery.md)
 - [P1 delivery monitor and local recurring job](docs/p1/delivery-operations.md)
 - [P1 audit history and CSV](docs/p1/audit-history.md)
+- [P1 SQLite backup and recovery rehearsal](docs/p1/sqlite-recovery.md)

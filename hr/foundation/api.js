@@ -327,7 +327,7 @@ async function write(tx, claims, context, body) {
   Object.assign(entity, { revision: saved.revision, content: JSON.stringify(snapshot) });
 }
 
-async function handle({ method, headers = {}, body = {} }) {
+async function handle({ method, headers = {}, body = {} }, openDatabase = database) {
   if (method !== "POST") return response(405, { error: "POST required" });
   if (!String(headers["content-type"] || "").toLowerCase().startsWith("application/json")) {
     return response(415, { error: "Content-Type must be application/json." });
@@ -335,7 +335,7 @@ async function handle({ method, headers = {}, body = {} }) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return response(400, { error: "Invalid request." });
   try {
     const claims = verifyKey(headers.authorization);
-    const db = await database();
+    const db = await openDatabase();
     const result = await db.tx(async (tx) => {
       const context = await access(tx, claims, db.kind, body.action);
       if (body.action === "list-audit") return auditHistory.list(tx, claims, context.workspaces, body.values);
