@@ -10,7 +10,8 @@ const TickySearch = (() => {
   }
 
   function ranked(results) {
-    return results.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title) ||
+    return results.sort((a, b) => b.score - a.score ||
+      Number(b.type === "Employee") - Number(a.type === "Employee") || a.title.localeCompare(b.title) ||
       a.company.localeCompare(b.company) || a.id.localeCompare(b.id)).slice(0, limit);
   }
 
