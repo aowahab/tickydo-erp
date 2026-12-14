@@ -103,7 +103,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
       "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
-      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow"]);
+      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -2172,7 +2172,7 @@ test("approved requisitions collect scoped applications with private tracking an
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-14T04:00:00.000Z") });
   const tenant = "hiring-alpha";
   const company = "Shared Company";
-  const modules = ["hiring", "audit"];
+  const modules = ["hiring", "exams", "people", "audit"];
   const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]] };
   const db = await database();
   process.env.HR_TENANT_ACCESS = JSON.stringify({
@@ -2245,6 +2245,23 @@ test("approved requisitions collect scoped applications with private tracking an
     assert.equal((await update("a", "application-shortlist", { note: "Meets documented sample criteria." }, id)).status, 200);
     assert.equal((await update("a", "application-interview", interview, id)).status, 200);
   }
+  assert.equal((await change("a", "exam-question-create", { category: "Audit", kind: "mcq", prompt: "Sample hiring assessment question",
+    points: 4, choices: ["First answer", "Second answer"], correctChoice: 0 })).status, 200);
+  const [question] = (await reader("a", "exam-bank-list")).body.entries;
+  assert.equal((await change("c", "exam-question-approve", { id: question.id })).status, 200);
+  assert.equal((await change("a", "exam-paper-schedule", { title: "Fictional applicant assessment", opens: "2026-12-14T11:25",
+    closes: "2026-12-14T11:55", minutes: 10, questions: [question.id] })).status, 200);
+  const [paper] = (await reader("a", "exam-paper-list")).body.entries;
+  const exam = await change("a", "exam-invite", { paperId: paper.id, roll: "HIRING-01", applicationId: application.id, candidate: "Do not trust this name" });
+  assert.equal(exam.status, 200);
+  assert.equal((await change("a", "exam-invite", { paperId: paper.id, roll: "HIRING-02", applicationId: application.id })).status, 409);
+  const peerExam = await change("a", "exam-invite", { paperId: paper.id, roll: "HIRING-02", applicationId: other.id });
+  assert.equal(peerExam.status, 200);
+  const examRoster = (await reader("a", "exam-roster", { paperId: paper.id })).body.entries;
+  assert.equal(examRoster[0].candidate, values.applicant);
+  const candidateExams = (await careers("status", undefined, tracking)).body.exams;
+  assert.deepEqual(candidateExams.map(({ title, roll, status }) => [title, roll, status]), [[paper.title, "HIRING-01", "Invited"]]);
+  assert.ok(!JSON.stringify(candidateExams).includes(exam.body.invitationCode));
   const scheduled = (await careers("status", undefined, tracking)).body;
   assert.deepEqual([scheduled.interviewAt, scheduled.interviewLocation], ["2026-12-14T05:20:00.000Z", interview.location]);
   const evaluation = { recommendation: "advance", note: "The fictional checklist and source evidence were reviewed by HR." };
@@ -2271,8 +2288,20 @@ test("approved requisitions collect scoped applications with private tracking an
   assert.equal((await careers("withdraw", undefined, tracking)).status, 409);
   assert.equal((await update("a", "application-offer-publish", { version: 1 }, other.id)).status, 409);
   assert.deepEqual((await careers("withdraw", undefined, otherTracking)).body, { stage: "withdrawn" });
+  assert.equal((await handle({ method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + peerExam.body.invitationCode },
+    body: { action: "exam-candidate-status" } })).status, 403);
+  assert.equal((await update("c", "application-onboard", employee(company, "Ignored name"))).status, 403);
+  assert.equal((await update("a", "application-onboard", employee(company, "Ignored name"), other.id)).status, 409);
+  const started = await update("a", "application-onboard", { ...employee(company, "Ignored name"), role: "Ignored role", start: "2020-01-01" });
+  assert.equal(started.status, 200);
+  assert.deepEqual(started.body.data.staff.map(({ name, role, start, status }) => [name, role, start, status]),
+    [[values.applicant, job.title, offer.startOn, "Onboarding"]]);
+  assert.equal((await update("a", "application-onboard", employee(company, "Ignored name"))).status, 409);
   const record = (await reader("a", "hiring-applicant", { id: application.id })).body;
   assert.deepEqual(record.history.map(({ action }) => action), ["careers-offer-answer", "application-offer-publish",
     "application-offer-approve", "application-offer-propose", "application-evaluate", "application-interview", "application-shortlist"]);
   assert.equal(record.history[0].actor, "Applicant");
+  assert.equal(record.onboarding.code, "SAMPLE-01");
+  assert.equal((await reader("c", "hiring-applicant", { id: application.id })).body.onboarding, null);
+  assert.equal((await careers("status", undefined, tracking)).body.onboarding, undefined);
 });

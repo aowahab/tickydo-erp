@@ -6,7 +6,7 @@ const TickyWorkspace = (() => {
     { id: "hiring", name: "Hiring pipeline", pages: ["Hiring pipeline"], employee: [],
       actions: ["job-propose", "job-approve", "job-decline", "job-publish", "job-close", "application-shortlist",
         "application-interview", "application-evaluate", "application-reject", "application-offer-propose", "application-offer-approve",
-        "application-offer-return", "application-offer-publish"], data: [], optional: true },
+        "application-offer-return", "application-offer-publish", "application-onboard"], data: [], optional: true },
     { id: "exams", name: "Exam Studio", pages: ["Exam Studio"], employee: [],
       actions: ["exam-question-create", "exam-question-approve", "exam-question-decline", "exam-question-retire", "exam-paper-schedule",
         "exam-invite", "exam-revoke", "exam-renew-code", "exam-grade", "exam-release"], data: [], optional: true },

@@ -6,6 +6,7 @@ const { validId, safeLabel } = require("./policy");
 const { advanceCompanyRevision } = require("./store");
 const { selected } = require("./modules");
 const { companyFor, text } = require("./exam-bank");
+const hiringHandoffs = require("./hiring-handoffs");
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const credential = /^Bearer exam_[a-f0-9]{64}$/;
@@ -138,6 +139,10 @@ async function candidate(tx, kind, authorization, action, values) {
       !selected(modules?.modules ?? null).includes("exams")) {
     throw new AppError(403, "Candidate access denied.");
   }
+  const linked = await tx.get(`SELECT a.stage FROM tickyone_hiring_assessment link JOIN tickyone_hiring_application a
+    ON a.tenant_id=link.tenant_id AND a.entity_id=link.entity_id AND a.id=link.application_id
+    WHERE link.tenant_id=? AND link.entity_id=? AND link.invitation_id=?`, scope);
+  if (linked && ["withdrawn", "rejected"].includes(linked.stage)) throw new AppError(403, "Candidate access denied.");
   let attempt = await loadAttempt(tx, scope);
   if (!attempt && action === "exam-candidate-start") {
     if (at < invitation.opens_at || at >= invitation.closes_at) throw new AppError(409, "The exam is outside its scheduled window.");
@@ -235,13 +240,15 @@ async function change(tx, kind, claims, actor, entity, action, values) {
     if (!paper || paper.closes_at <= at) throw new AppError(404, "An open or upcoming exam is required.");
     const roll = safeLabel(values.roll).toUpperCase();
     if (!/^[A-Z0-9][A-Z0-9_-]{0,31}$/.test(roll)) throw new AppError(400, "Use up to 32 letters, numbers, underscores or dashes for the roll.");
-    const candidate = safeLabel(values.candidate);
+    const candidate = values.applicationId === undefined ? safeLabel(values.candidate)
+      : await hiringHandoffs.inviteCandidate(tx, kind, entity, tenantId, values.applicationId);
     invitationCode = "exam_" + randomBytes(32).toString("hex");
     const saved = await tx.get(`INSERT INTO tickyone_exam_invitation
       (tenant_id,entity_id,id,paper_id,candidate,roll,digest,issued_by,issued_at,access_until)
       VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id`,
     [...scope, values.paperId, candidate, roll, digest("Bearer " + invitationCode), subjectId, at, iso(Date.parse(paper.closes_at) + 30 * 86400000)]);
     if (!saved) throw new AppError(409, "This roll is already used on the exam.");
+    if (values.applicationId !== undefined) await hiringHandoffs.attachExam(tx, tenantId, entity.id, values.applicationId, values.paperId, id);
   } else {
     const invitation = validId(id) && await loadInvitation(tx, scope, kind);
     if (!invitation) throw new AppError(404, "Candidate unavailable.");

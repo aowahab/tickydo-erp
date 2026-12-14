@@ -34,6 +34,7 @@ const examAttempts = require("./exam-attempts");
 const knowledge = require("./knowledge");
 const hiring = require("./hiring");
 const hiringWorkflow = require("./hiring-workflow");
+const hiringHandoffs = require("./hiring-handoffs");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -337,6 +338,8 @@ async function write(tx, kind, claims, context, body) {
     throw new AppError(403, "App unavailable for this company.");
   }
   requireRevision(body, entity);
+  const onboarding = body.action === "application-onboard" ? await hiringHandoffs.prepareOnboarding(tx, kind, claims, entity, body.values) : null;
+  if (onboarding) body = { ...body, action: "staff", values: onboarding.values };
   if (workspaceApps.moduleFor(body.action) === "exams") {
     if (examAttempts.staffActions.has(body.action)) return examAttempts.change(tx, kind, claims, context.actor.name, entity, body.action, body.values);
     await examBank.change(tx, claims, context.actor.name, entity, body.action, body.values);
@@ -424,6 +427,12 @@ async function write(tx, kind, claims, context, body) {
   [JSON.stringify(snapshot), claims.tenantId, entity.id, entity.revision]);
   if (!saved) throw new AppError(409, "Data changed. Refresh before retrying.");
   await recordAudit(tx, claims, entity, event);
+  if (onboarding) {
+    await hiringHandoffs.attachOnboarding(tx, claims, entity, onboarding.id, snapshot.staff[0], event.at);
+    await recordAudit(tx, claims, entity, {
+      id: crypto.randomUUID(), actor: context.actor.name, action: "application-onboard", record: onboarding.id, at: event.at,
+    });
+  }
   await notifications.enqueueDecision(tx, claims.tenantId, entity.id, snapshot, event);
   Object.assign(entity, { revision: saved.revision, content: JSON.stringify(snapshot) });
 }

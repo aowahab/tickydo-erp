@@ -185,8 +185,12 @@ function track(existing = "") {
         data.offer.canRespond ? actions(
           act("offer-answer", "Accept offer", { version: data.offer.version, choice: "accept" }),
           act("offer-answer", "Decline offer", { version: data.offer.version, choice: "decline" })) : null) : null;
+      const exams = data.exams?.length ? el("div", el("h3", "Assessments"), el("ul", ...data.exams.map((entry) =>
+        el("li", [entry.title, "Roll " + entry.roll, entry.status,
+          entry.score === undefined ? null : entry.score + " of " + entry.maxPoints + " points"].filter(Boolean).join(" · ")))),
+        el("p", "Use the invitation code provided by the exam team.")) : null;
       result.replaceChildren(el("div", el("h2", data.title), el("p", data.company),
-        el("strong", labels[data.stage]), el("p", "Submitted " + labelTime(data.submittedAt)), interview, offer,
+        el("strong", labels[data.stage]), el("p", "Submitted " + labelTime(data.submittedAt)), interview, offer, exams,
         data.canWithdraw ? actions(act("withdraw", "Withdraw application")) : null, error));
     } catch (error) {
       if (result.isConnected) result.replaceChildren(el("p", error.message));

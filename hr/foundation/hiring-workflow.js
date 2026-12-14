@@ -7,6 +7,7 @@ const { advanceCompanyRevision } = require("./store");
 const { selected } = require("./modules");
 const { parseLocal, dayWindow } = require("../../public/tickyone/room-time");
 const hiring = require("./hiring");
+const handoffs = require("./hiring-handoffs");
 
 const publicActions = new Set(["careers-offer-answer", "careers-withdraw"]);
 const reviewActions = ["application-offer-approve", "application-offer-return"];
@@ -131,6 +132,7 @@ async function change(tx, kind, claims, actor, entity, action, values) {
 
 async function detail(tx, claims, workspaces, values) {
   const data = await hiring.applicant(tx, claims, workspaces, values);
+  const entity = workspaces.find(({ id }) => id === values.entityId);
   const scope = [claims.tenantId, values.entityId, values.id];
   const record = await readApplication(tx, scope);
   const offer = await currentOffer(tx, scope);
@@ -140,6 +142,8 @@ async function detail(tx, claims, workspaces, values) {
   const ready = nowText();
   const { proposedBy, ...displayOffer } = offer || {};
   const expired = offer?.replyBy <= ready && ["offered", "approved", "pending"].includes(offer?.status);
+  const exams = entity.modules.includes("exams") ? await handoffs.exams(tx, scope) : [];
+  const onboarding = entity.modules.includes("people") && claims.role === "hr" ? await handoffs.onboardingRecord(tx, scope) : null;
   return {
     ...data, interviewAt: record.interview_at, interviewLocation: record.interview_location, recommendation: record.recommendation,
     offer: offer ? { ...displayOffer, expired } : null,
@@ -147,6 +151,9 @@ async function detail(tx, claims, workspaces, values) {
     canEvaluate: claims.role === "hr" && ["interview", "interviewed"].includes(record.stage) && record.interview_at && record.interview_at <= ready,
     canProposeOffer: claims.role === "hr" && ((record.stage === "interviewed" && record.recommendation === "advance") ||
       (expired && ["offer-review", "offered"].includes(record.stage))),
+    exams, onboarding,
+    canInviteExam: claims.role === "hr" && entity.modules.includes("exams") && ["shortlisted", "interview", "interviewed"].includes(record.stage),
+    canOnboard: claims.role === "hr" && entity.modules.includes("people") && record.stage === "accepted" && !onboarding,
     history: rows.map((row) => ({ ...row, actor: row.actor || "Applicant" })),
   };
 }

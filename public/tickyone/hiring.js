@@ -27,6 +27,10 @@ const TickyHiring = (() => {
     email: "interview@example.invalid", statement: "A fictional example of an already evaluated interview.", stage: "interviewed",
     recommendation: "advance", interviewAt: new Date(Date.now() - 3600000).toISOString(), interviewLocation: "Sample reception",
     submittedAt: new Date(Date.now() - 86400000).toISOString(), history: [],
+  }, {
+    id: "sample-hiring-accepted", jobId: "sample-hiring-job", title: "Operations trainee", applicant: "Fictional accepted applicant",
+    email: "accepted@example.invalid", statement: "A sample accepted offer for testing the onboarding handoff.", stage: "accepted",
+    submittedAt: new Date(Date.now() - 86400000).toISOString(), history: [],
   }];
   let state = {};
   const clear = () => { state = {}; };
@@ -68,9 +72,15 @@ const TickyHiring = (() => {
           next: null,
         };
       }
+      if (action === "exam-paper-list") {
+        return { entries: [{ id: "sample-hiring-exam", title: "Audit entry assessment", opensAt: new Date(Date.now() + 3600000).toISOString(),
+          closesAt: new Date(Date.now() + 7200000).toISOString() }], next: null };
+      }
       const applicant = sampleApplicants.find(({ id }) => id === values.id);
       return { ...applicant, canReviewOffer: applicant.offer?.status === "pending",
         canEvaluate: ["interview", "interviewed"].includes(applicant.stage),
+        canInviteExam: ["shortlisted", "interview", "interviewed"].includes(applicant.stage),
+        canOnboard: applicant.stage === "accepted" && !applicant.onboarding,
         canProposeOffer: applicant.stage === "interviewed" && applicant.recommendation === "advance" };
     }
 
@@ -80,6 +90,18 @@ const TickyHiring = (() => {
 
     async function change(action, values) {
       if (save) return save(action, { company: company.name, ...values });
+      if (action === "exam-invite") {
+        const row = sampleApplicants.find(({ id }) => id === values.applicationId);
+        if (row.exams?.length) throw Error("This exam is already linked to the application.");
+        row.exams = [{ title: "Audit entry assessment", roll: values.roll, status: "Invited" }];
+        return { demoInvitation: true };
+      }
+      if (action === "application-onboard") {
+        if (!values.code.trim()) throw Error("Enter an employee ID.");
+        const row = sampleApplicants.find(({ id }) => id === values.id);
+        row.onboarding = { code: values.code.trim(), createdAt: new Date().toISOString() };
+        return;
+      }
       if (action.startsWith("application-")) {
         const row = sampleApplicants.find(({ id }) => id === values.id);
         const at = new Date().toISOString();
@@ -166,10 +188,45 @@ const TickyHiring = (() => {
     }
 
     function applicant(record) {
+      const handoffStatus = el("output");
+      handoffStatus.setAttribute("role", "status");
       const command = (action, title, fields = []) => btn(title, () => modal(title, fields,
         (values) => change(action, { ...values, id: record.id, version: record.offer?.version }), record.applicant));
       const note = [["note", "Reason", "textarea"]];
       const controls = [];
+      if (operator && record.canInviteExam) controls.push(btn("Assign exam", async (event) => {
+        const control = event.currentTarget;
+        control.disabled = true;
+        try {
+          const data = await read("exam-paper-list");
+          if (!handoffStatus.isConnected) return;
+          const papers = data.entries.filter(({ closesAt }) => Date.parse(closesAt) > Date.now());
+          if (!papers.length) {
+            handoffStatus.textContent = "Schedule an upcoming paper in Exam Studio first.";
+            return;
+          }
+          modal("Assign exam", [
+            ["paperId", "Scheduled paper", papers.map(({ id, title }) => [id, title])], ["roll", "Candidate roll"],
+          ], async (values) => {
+            const result = await change("exam-invite", { ...values, applicationId: record.id });
+            state.examCode = result?.invitationCode;
+            state.demoExam = result?.demoInvitation;
+          }, record.applicant);
+        } catch (error) {
+          if (handoffStatus.isConnected) handoffStatus.textContent = error.message;
+        } finally {
+          control.disabled = false;
+        }
+      }));
+      if (operator && record.canOnboard) controls.push(btn("Start onboarding", () => modal("Start onboarding", [
+        ["company", "Company", [[company.name, company.name]], company.name],
+        ["code", "Employee ID"], ["unit", "Workforce", ["Factory", "Retail", "Field", "Corporate"], "Corporate"],
+        ["site", "Site / outlet", company.sites.map(({ name }) => name)],
+        ["department", "Department", (company.sites[0]?.departments || []).map(({ name }) => name)],
+        ["salary", "Monthly base · BDT", "number"], ["rate", "Overtime rate per hour · BDT", "number", 0],
+        ["allowance", "Annual leave days", "number"],
+      ], (values) => change("application-onboard", { ...values, id: record.id }),
+      record.applicant + " · " + record.title + (record.offer?.startOn ? " · Start " + record.offer.startOn : ""))));
       if (operator && record.stage === "received") controls.push(command("application-shortlist", "Shortlist", note));
       if (operator && ["shortlisted", "interview"].includes(record.stage)) controls.push(command("application-interview", "Schedule interview", [
         ["starts", "Interview time (Dhaka)", "datetime-local", TickyRoomTime.localInput(Date.now() + 3600000)],
@@ -198,11 +255,19 @@ const TickyHiring = (() => {
         box("notice-copy", record.offer.terms)) : null;
       const history = record.history?.length ? el("details", el("summary", "Application history"), el("ul", ...record.history.map((event) =>
         el("li", events[event.action], " · " + event.actor + " · " + dateLabel(event.at), event.note ? el("p", event.note) : null)))) : null;
+      const exams = record.exams?.length ? el("div", el("h3", "Assessments"), el("ul", ...record.exams.map((entry) =>
+        el("li", [entry.title, entry.roll, entry.status, entry.score === undefined ? null : entry.score + " of " + entry.maxPoints + " points"]
+          .filter(Boolean).join(" · "))))) : null;
+      const code = state.examCode || state.demoExam ? el("div", el("h3", "Exam invitation"),
+        state.examCode ? el("p", "Copy the invitation before leaving this screen.", el("br"), el("code", state.examCode))
+          : el("p", "Sample assignment. Use Try sample exam in the candidate portal."),
+        btn("Hide exam code", () => { state.examCode = undefined; state.demoExam = false; load(); })) : null;
       output.replaceChildren(el("article", box("line", el("h2", record.applicant),
         btn("Back to applications", () => move("applications", { jobId: record.jobId }))),
       el("p", [record.title, applicantStages[record.stage], dateLabel(record.submittedAt)].join(" · ")),
       record.email ? el("p", record.email) : null, interview, box("actions", controls), el("h3", "Application statement"),
-      box("notice-copy", record.statement || "No statement supplied."), offer, history));
+      box("notice-copy", record.statement || "No statement supplied."), offer, exams, code, handoffStatus,
+      record.onboarding ? el("p", "Onboarding employee · " + record.onboarding.code) : null, history));
     }
 
     async function load(cursor) {

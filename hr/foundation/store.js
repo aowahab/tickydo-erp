@@ -40,6 +40,7 @@ const MIGRATIONS = [
   { id: "034-policy-library", statements: require("./migrations/034-policy-library") },
   { id: "035-hiring-intake", statements: require("./migrations/035-hiring-intake") },
   { id: "036-hiring-workflow", statements: require("./migrations/036-hiring-workflow") },
+  { id: "037-hiring-handoffs", statements: require("./migrations/037-hiring-handoffs") },
 ];
 let ready;
 

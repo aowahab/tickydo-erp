@@ -6,6 +6,7 @@ const { validId, safeLabel } = require("./policy");
 const { advanceCompanyRevision } = require("./store");
 const { selected } = require("./modules");
 const { parseLocal } = require("../../public/tickyone/room-time");
+const handoffs = require("./hiring-handoffs");
 
 const publicActions = new Set(["careers-list", "careers-apply", "careers-status"]);
 const jobActions = new Set(["job-propose", "job-approve", "job-decline", "job-publish", "job-close"]);
@@ -198,7 +199,7 @@ async function publicStatus(tx, authorization) {
     throw new AppError(403, "Tracking access denied.");
   }
   const token = authorization.slice(7);
-  const row = await tx.get(`SELECT a.stage,a.submitted_at AS "submittedAt",j.title,e.name AS company,m.modules,
+  const row = await tx.get(`SELECT a.tenant_id,a.entity_id,a.id,a.stage,a.submitted_at AS "submittedAt",j.title,e.name AS company,m.modules,
       a.interview_at AS "interviewAt",a.interview_location AS "interviewLocation",
       o.version,o.start_on AS "startOn",o.reply_by AS "replyBy",o.terms
     FROM tickyone_hiring_application a JOIN tickyone_hiring_job j ON j.tenant_id=a.tenant_id AND j.entity_id=a.entity_id AND j.id=a.job_id
@@ -209,11 +210,12 @@ async function publicStatus(tx, authorization) {
         WHERE item.tenant_id=a.tenant_id AND item.entity_id=a.entity_id AND item.application_id=a.id)
     WHERE a.tracking_digest=?`, [digest(token)]);
   if (!row || !selected(row.modules).includes("hiring")) throw new AppError(403, "Tracking access denied.");
-  const { modules, interviewAt, interviewLocation, version, startOn, replyBy, terms, ...result } = row;
+  const { tenant_id, entity_id, id, modules, interviewAt, interviewLocation, version, startOn, replyBy, terms, ...result } = row;
   const offer = ["offered", "accepted", "declined"].includes(result.stage) && version ? {
     version, startOn, replyBy, terms, canRespond: result.stage === "offered" && replyBy > new Date().toISOString(),
   } : null;
-  return { ...result, ...(result.stage === "interview" && interviewAt ? { interviewAt, interviewLocation } : {}),
+  const exams = selected(modules).includes("exams") ? await handoffs.exams(tx, [tenant_id, entity_id, id], true) : [];
+  return { ...result, ...(exams.length ? { exams } : {}), ...(result.stage === "interview" && interviewAt ? { interviewAt, interviewLocation } : {}),
     ...(offer ? { offer } : {}), canWithdraw: !["accepted", "declined", "rejected", "withdrawn"].includes(result.stage) };
 }
 
