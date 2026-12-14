@@ -6,6 +6,8 @@ A proposed revision stays private to the document's operators until independentl
 
 **Ask policies** returns excerpts with company, policy title and version. Clicking a citation opens the cited policy through the same document permissions. The sandbox supports English and Bangla examples. If an employee's source version has been replaced, they can return to the library for the current published version.
 
+Workspace **Search** also returns accessible current publications. Open a policy result to read that version directly. The workspace search looks through the 500 most recently published policies you can access.
+
 The optional provider uses the existing OpenAI Responses integration with a shared per-tenant limit of 25 calls per UTC day. A request requires explicit user selection, a configured tenant and model, and a reviewer-approved company-wide source version. Only selected excerpts for those versions reach the provider. Without a configured provider, the app returns excerpts. Configuration uses `TICKYONE_KNOWLEDGE_AI_TENANT`, `TICKYONE_KNOWLEDGE_AI_MODEL`, and the existing provider key binding.
 
 | Requirements | Status | Evidence | Open work |

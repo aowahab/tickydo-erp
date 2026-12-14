@@ -6,6 +6,7 @@ const { advanceCompanyRevision } = require("./store");
 const { validId, safeLabel } = require("./policy");
 const { references } = require("../../public/tickyone/notice-answers");
 const { prepareAnswer } = require("./notice-assistant");
+const search = require("../../public/tickyone/search");
 
 const audiences = {
   hr: ["members", "review", "hr"],
@@ -107,6 +108,19 @@ async function ask(tx, claims, workspaces, values) {
   });
 }
 
+async function searchPolicies(tx, claims, workspaces, query) {
+  if (!Object.hasOwn(audiences, claims.role)) return [];
+  const companies = new Map(workspaces.filter(({ modules }) => modules.includes("knowledge")).map(({ id, name }) => [id, name]));
+  if (!companies.size) return [];
+  const rows = await tx.all(`SELECT d.id,d.entity_id AS "entityId",d.category,v.title,v.body,v.version
+    FROM tickyone_policy_document d
+    JOIN tickyone_policy_version v ON v.tenant_id=d.tenant_id AND v.entity_id=d.entity_id AND v.document_id=d.id AND v.status='published'
+    WHERE d.tenant_id=? AND d.entity_id IN (${[...companies].map(() => "?").join(",")}) AND d.archived_at IS NULL
+      AND ${audienceFilter(claims.role)}
+    ORDER BY v.decided_at DESC,d.id LIMIT 500`, [claims.tenantId, ...companies.keys(), ...audiences[claims.role]]);
+  return search.policies(rows.map((entry) => ({ ...entry, company: companies.get(entry.entityId) })), query);
+}
+
 async function change(tx, claims, actor, entity, action, values) {
   const deciding = ["policy-publish", "policy-decline"].includes(action);
   if (!(deciding ? ["hr", "reviewer"] : ["hr"]).includes(claims.role)) throw new AppError(403, "Policy Library change access denied.");
@@ -164,4 +178,4 @@ async function change(tx, claims, actor, entity, action, values) {
   entity.revision = revision;
 }
 
-module.exports = { list, detail, ask, change };
+module.exports = { list, detail, ask, change, searchPolicies };

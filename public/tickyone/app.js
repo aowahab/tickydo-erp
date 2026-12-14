@@ -1053,7 +1053,7 @@ function workspaceSearch() {
     const id = ++sequence;
     workspaceQuery = input.value.trim();
     if (!workspaceQuery) {
-      results.replaceChildren(el("p", "Search by employee, record type, date, or status."));
+      results.replaceChildren(el("p", "Search employees, published policies, and workspace records."));
       return;
     }
     results.replaceChildren(el("p", "Searching…"));
@@ -1071,13 +1071,21 @@ function workspaceSearch() {
           if (user.role === "employee") pages.push("Self-service");
           const source = Object.fromEntries(Object.entries(db).map(([type, records]) =>
             [type, records.filter((record) => record.company === name)]));
-          return TickySearch.find(TickyWorkspace.project(source, modules, user.role), terms, { company: name, pages, role: user.role });
+          return [
+            ...TickySearch.find(TickyWorkspace.project(source, modules, user.role), terms, { company: name, pages, role: user.role }),
+            ...(modules.includes("knowledge") ? TickySearch.policies(TickyKnowledge.searchRows(name), terms) : []),
+          ];
         }));
       }
       if (id !== sequence || !results.isConnected) return;
       results.replaceChildren(matches.length ? table("Matches", ["Result", "Type", "Company", "Details", "App"],
         matches.map((entry) => [entry.title, entry.type, entry.company, entry.detail, btn("Open " + entry.page, () => {
           company = entry.company;
+          if (entry.page === "Policy Library") {
+            TickyKnowledge.open(entry.entityId, entry.id, entry.version);
+            go(entry.page);
+            return;
+          }
           page = entry.page;
           search = entry.code || "";
           render();

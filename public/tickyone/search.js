@@ -59,7 +59,20 @@ const TickySearch = (() => {
     return ranked(entries);
   }
 
-  return { terms, ranked, find };
+  function policies(rows, query) {
+    if (!query.length) return [];
+    const phrase = query.join(" ");
+    return rows.flatMap(({ id, entityId, company, title, body, category, version }) => {
+      const searchable = normalized([title, category, body, company].join(" "));
+      if (!query.every((word) => searchable.includes(word))) return [];
+      const heading = normalized(title);
+      const score = Number(heading === phrase) * 8 + Number(heading.startsWith(phrase)) * 4 +
+        query.filter((word) => heading.includes(word)).length;
+      return [{ id, entityId, company, title, version, page: "Policy Library", type: "Policy", detail: category + " · Version " + version, score }];
+    });
+  }
+
+  return { terms, ranked, find, policies };
 })();
 
 if (typeof module !== "undefined") module.exports = TickySearch;

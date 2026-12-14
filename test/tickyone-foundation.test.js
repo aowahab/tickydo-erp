@@ -2128,6 +2128,12 @@ test("policy versions and cited answers enforce document audiences and provider 
   assert.deepEqual(new Set(HR.map(({ id }) => id)), new Set([open, restricted]));
   assert.deepEqual((await ask("c", "guest safety")).body.sources.map(({ id }) => id), [open]);
   assert.deepEqual((await ask("b", "guest safety")).body.sources, []);
+  const search = async (account, query) => (await reader(account, "search-workspace", { query })).body.results
+    .filter(({ type }) => type === "Policy");
+  assert.deepEqual((await search("e", "guest safety")).map(({ id, version }) => [id, version]), [[open, 1]]);
+  assert.deepEqual(new Set((await search("a", "guest safety")).map(({ id }) => id)), new Set([open, restricted]));
+  assert.deepEqual(await search("b", "guest safety"), []);
+  assert.deepEqual((await search("e", "অতিথি")).map(({ id }) => id), [bengali]);
 
   assert.equal((await change("a", "policy-revise", { id: open, title: "Guest safety handbook", body: "Guest safety requires a new fictional check-in procedure." })).status, 200);
   assert.equal((await reader("e", "policy-detail", { id: open })).body.content.version, 1);
@@ -2136,6 +2142,7 @@ test("policy versions and cited answers enforce document audiences and provider 
   assert.equal((await reader("e", "policy-detail", { id: open, version: 1 })).status, 404);
   assert.deepEqual((await reader("a", "policy-detail", { id: open })).body.history.map(({ status }) => status), ["published", "superseded"]);
   assert.equal((await ask("e", "guest safety")).body.sources[0].version, 2);
+  assert.equal((await search("e", "guest safety"))[0].version, 2);
 
   const variables = ["OPENAI_API_KEY", "TICKYONE_KNOWLEDGE_AI_MODEL", "TICKYONE_KNOWLEDGE_AI_TENANT"];
   const prior = Object.fromEntries(variables.map((name) => [name, process.env[name]]));
@@ -2165,6 +2172,7 @@ test("policy versions and cited answers enforce document audiences and provider 
   assert.equal((await change("a", "policy-archive", { id: open })).status, 200);
   assert.equal((await reader("e", "policy-detail", { id: open })).status, 404);
   assert.deepEqual((await ask("e", "guest safety")).body.sources, []);
+  assert.deepEqual(await search("e", "guest safety"), []);
   assert.equal((await prepare(true)).provider, undefined);
 });
 

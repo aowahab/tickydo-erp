@@ -470,7 +470,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       // Recheck issued credentials after acquiring the tenant lock used by access changes.
       if (issuedDigest && !await accessKeys.resolve(tx, issuedDigest)) throw new AppError(403, "Access denied.");
       if (body.action === "list-audit") return auditHistory.list(tx, claims, context.workspaces, body.values);
-      if (body.action === "search-workspace") return workspaceSearch.list(claims, context.workspaces, body.values,
+      if (body.action === "search-workspace") return workspaceSearch.list(tx, claims, context.workspaces, body.values,
         (workspace) => scopedData(claims, context, workspace));
       if (body.action === "list-notices") return notices.list(tx, claims, context.workspaces, body.values);
       if (body.action === "list-rooms") return meetingRooms.list(tx, claims, context.workspaces, body.values);

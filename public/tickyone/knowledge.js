@@ -16,6 +16,10 @@ const TickyKnowledge = (() => {
   let state = {};
 
   const clear = () => { state = {}; };
+  const open = (entityId, id, version) => { state = { companyId: entityId, page: "detail", id, version }; };
+  const searchRows = (company) => sample.filter(({ company: name, archivedAt }) => name === company && !archivedAt)
+    .flatMap((doc) => doc.versions.filter(({ status }) => status === "published")
+      .map((version) => ({ ...version, id: doc.id, category: doc.category, company, entityId: company })));
 
   function show({ view, el, box, btn, select, modal, role, entities, request, save }) {
     const operator = role !== "employee";
@@ -229,5 +233,5 @@ const TickyKnowledge = (() => {
     load();
   }
 
-  return { show, clear };
+  return { show, clear, open, searchRows };
 })();
