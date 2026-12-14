@@ -1,7 +1,6 @@
 'use strict';
 
-// Vercel serverless entry point: every /api/* request is rewritten here (see vercel.json).
-const { handle } = require('../lib/router');
+const handle = require('../hr/service');
 
 async function readJson(req) {
   if (req.body && typeof req.body === 'object') return req.body;
@@ -18,7 +17,7 @@ async function readJson(req) {
 module.exports = async (req, res) => {
   const body = req.method === 'GET' ? {} : await readJson(req);
   const proto = String(req.headers['x-forwarded-proto'] || 'https');
-  const r = await (req.url.split('?')[0] === '/api/tickyone' ? require('../hr/service') : handle)({
+  const r = await handle({
     method: req.method,
     url: req.url,
     headers: req.headers,
