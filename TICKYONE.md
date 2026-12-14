@@ -36,6 +36,7 @@
 - [Workplace overview and operational Inbox](docs/p2/workplace-overview.md)
 - [Workplace PostgreSQL load rehearsal](docs/p2/workplace-load.md)
 - [Source-grounded notice assistant and AI usage](docs/p3/notice-assistant.md)
-- [Question moderation, timed exams, and result release](docs/p3/exam-studio.md)
+- [Question moderation, timed exams, results and appeals](docs/p3/exam-studio.md)
+- [PostgreSQL examination load rehearsal](docs/p3/exam-load.md)
 - [Versioned policy library and cited answers](docs/p3/policy-library.md)
 - [Approved requisitions and private application tracking](docs/p3/hiring-pipeline.md)

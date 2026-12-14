@@ -1,6 +1,6 @@
 # TickyOne local pilot review
 
-This review records the synthetic implementation evidence for P1, independent P2 work, and the first P3 notice-assistant slice. [The master blueprint](../AGENTS.md) still defines the scope and phase ordering. Phase acceptance remains with the product owner.
+This review records the synthetic implementation evidence for P1, independent P2 work, and P3 hiring, exams, policies, and assistant controls. [The master blueprint](../AGENTS.md) still defines the scope and phase ordering. Phase acceptance remains with the product owner.
 
 Build new product functionality directly in the TickyOne codebase. Lunch and seat booking are native TickyOne implementations with their own fixtures and tests. Existing standalone projects and their data are outside scope.
 
@@ -10,17 +10,20 @@ Build new product functionality directly in the TickyOne codebase. Lunch and sea
 | P1 approvals and operations | One- and two-stage approval, deadlines, in-app escalation, scoped simulated delivery queue, local recurring worker, company queue monitor, paged audit history and CSV | Hosted scheduling, live Email/SMS providers, full policy controls, production observability |
 | P1 recovery | SQLite backup, integrity checks, non-overwriting restore, and upgrade rehearsal from the earlier escalation schema | PostgreSQL parity and hosted recovery, retention, approved recovery targets |
 | Independent P2 workplace functions | Workplace overview and Inbox, search, directory, notices, meeting rooms, lunch rosters, claims and corrections, desk booking reports, Helpdesk workflows, visitor reception, equipment allocation, staff transport and passenger lists, company-specific linked services | Hosted lunch scheduling and external notifications, QR passes and asset tags, recurring shuttle routes, SSO and data connectors |
-| Initial P3 assistant | Notice excerpts with source titles in the sandbox. Optional OpenAI-backed answer with per-notice authorization, tenant guard and daily request limit | Live provider approval, retention review and broader answer evaluation |
+| P3 hiring and onboarding | Requisition approval, careers intake and private tracking, interview evaluation, independently reviewed offers, exam assignment and authorized onboarding | Contact verification, attachments, calendar delivery and retention |
+| P3 Exam Studio | Reviewed question bank, timed exams with recovery, private invitation codes, separate grading and HR release, independently reviewed appeals | Hosted exam workload and rubric calibration |
+| P3 assistant and policies | Source citations from current published notices and approved policy versions, company and audience scope, optional OpenAI answers, shared daily quota and tenant AI usage | Live provider approval, retention review and broader Bangla and English answer evaluation |
 
 ## Review the demo
 
-Use a fresh passwordless TickyOne sandbox, choose **Delta Foods**, and open **Apps**. **Notices** contains a sample safety briefing. **Ask notices** finds an excerpt and identifies its source. **Meeting rooms** contains a sample training room. **Seat booking** has three sample desks and lets you reserve or cancel a desk. **Directory** exposes the fictional company's active staff. Organization and user-administration demos use isolated fictional changes.
+Use a fresh passwordless TickyOne sandbox, choose **Delta Foods**, and open **Apps**. **Notices** contains a sample safety briefing. **Ask notices** finds an excerpt and identifies its source. **Meeting rooms** contains a sample training room. **Seat booking** has three sample desks and lets you reserve or cancel a desk. **Directory** exposes the fictional company's active staff. Try **Hiring pipeline**, **Exam Studio**, **Policy Library**, or **AI usage** with fictional records. Organization and user-administration demos use isolated fictional changes.
 
 ## Verified boundaries
 
 - The SQLite suite includes same-name companies in different tenants, controlled HR approval, role and module entitlements, company-specific scheduling, credential expiry and revocation, and a data-preserving upgrade from migration 009.
 - For the PostgreSQL foundation suite, set `TICKYONE_TEST_POSTGRES_DSN` to a disposable loopback PostgreSQL database after installing package dependencies and run `node --no-warnings --test test/tickyone-foundation.test.js`. The suite creates and removes an isolated schema. This mode skips the two test cases that run the local SQLite notification simulator. Local PostgreSQL 17 checks include competing seat reservations and roster captures through separate connections.
 - The [local PostgreSQL workplace load rehearsal](p2/workplace-load.md) covers four tenants, 12 companies, and 14,400 fictional workers.
+- The [local PostgreSQL examination rehearsal](p3/exam-load.md) verified 1,200 fictional candidates across 12 companies with 16 independent connections.
 - The recovery rehearsal opens an isolated restored copy and checks access with two separate tenant identities.
 - Mobile Chromium checks used in-memory or temporary-file synthetic stores and an isolated loopback server. External service shortcuts were inspected without opening their destinations. The assistant's provider exchange was tested with a controlled mock.
 

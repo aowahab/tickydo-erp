@@ -12,7 +12,7 @@ In the sandbox open **Delta Foods → Exam Studio**. Its **Candidate portal** li
 
 | Requirements | Status | Evidence | Open work |
 | --- | --- | --- | --- |
-| A14, C01, E01, E03, E04, E05 | Verified locally on SQLite and PostgreSQL 17 | Migrations 032–033 and 038 cover moderation, immutable papers, scoped invitations and attempts, versioned saves, timing, grading and release. Tests cover two independent PostgreSQL connections, replay, expiry, cross-tenant access, credential replacement, answer-key exclusion, and confidential appeals through publication. | Representative concurrent candidate workload, rubric calibration, attachment-based exams and hosted acceptance |
+| A14, C01, E01, E03, E04, E05 | Verified locally on SQLite and PostgreSQL 17 | Migrations 032–033 and 038 cover moderation, immutable papers, scoped invitations and attempts, versioned saves, timing, grading and release. Tests cover two independent PostgreSQL connections, replay, expiry, cross-tenant access, credential replacement, answer-key exclusion, and confidential appeals through publication. | [Hosted workload acceptance](exam-load.md), rubric calibration, attachment-based exams and hosted acceptance |
 | E06, E07 | Verified locally | Mobile Chromium tested private question approval, scheduling, invitation login, autosave and resume, grading, release, the candidate appeal and independent decision, and the sample portal. | Broader device trial and owner review |
 
 Disabling the company module pauses access and preserves exams, attempts, grades and audit records. The migrations add separate tables. Existing Recruitment and Examinations screens retain their original records.
