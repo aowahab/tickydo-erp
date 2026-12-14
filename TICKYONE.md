@@ -30,4 +30,5 @@
 - [Native lunch responses and daily roster](docs/p2/lunch.md)
 - [Native desk availability and seat booking](docs/p2/seat-booking.md)
 - [Company Helpdesk](docs/p2/helpdesk.md)
+- [Site visitor schedules and reception](docs/p2/visitors.md)
 - [Source-grounded notice assistant](docs/p3/notice-assistant.md)

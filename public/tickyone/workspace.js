@@ -19,7 +19,9 @@ const TickyWorkspace = (() => {
     { id: "seats", name: "Seat booking", pages: ["Seat booking"], employee: ["Seat booking"],
       actions: ["seat-create", "seat-pause", "seat-resume", "seat-book", "seat-cancel"], data: [], optional: true },
     { id: "helpdesk", name: "Helpdesk", pages: ["Helpdesk"], employee: ["Helpdesk"],
-      actions: ["ticket-submit", "ticket-start", "ticket-comment", "ticket-resolve", "ticket-reopen"], data: [], optional: true },
+      actions: ["ticket-submit", "ticket-start", "ticket-comment", "ticket-assign", "ticket-resolve", "ticket-reopen"], data: [], optional: true },
+    { id: "visitors", name: "Visitors", pages: ["Visitors"], employee: ["Visitors"],
+      actions: ["visit-create", "visit-check-in", "visit-check-out", "visit-cancel"], data: [], optional: true },
   ];
   const ids = APPS.map(({ id }) => id);
   const defaultIds = APPS.filter(({ optional }) => !optional).map(({ id }) => id);
@@ -32,7 +34,7 @@ const TickyWorkspace = (() => {
     "approval-routing", "approval-deadline", "approval-escalation",
     "organization-company", "organization-site", "organization-department",
     "connected-app-add", "connected-app-edit", "connected-app-retire",
-    "lunch-cutoff",
+    "lunch-cutoff", "ticket-targets",
   ];
   const connectedProviders = { microsoft: "Microsoft 365", sap: "SAP", other: "Other" };
   const connectedAudiences = { all: "All company users", hr: "HR operators", reviewer: "Reviewers", employee: "Employees" };
@@ -43,6 +45,14 @@ const TickyWorkspace = (() => {
     "ticket-resolve": { from: ["open", "in-progress"], to: "resolved" },
     "ticket-reopen": { from: ["resolved"], to: "open" },
   };
+  function normalizeTicketTargets(hours) {
+    if (!hours || typeof hours !== "object" || Array.isArray(hours) ||
+        Object.entries(hours).some(([category, value]) => !Object.hasOwn(ticketCategories, category) ||
+          !Number.isInteger(value) || value < 0 || value > 720)) return null;
+    return Object.fromEntries(Object.keys(ticketCategories).filter((category) => hours[category] > 0).map((category) => [category, hours[category]]));
+  }
+  const ticketDue = (hours, now) => hours ? new Date(now + hours * 3600000).toISOString() : null;
+  const visitStatuses = { planned: "Planned", "checked-in": "Checked in", "checked-out": "Checked out", cancelled: "Cancelled" };
   function connectedUrl(input) {
     if (typeof input !== "string" || input.length > 2048 || !/^https:\/\//i.test(input.trim()) || /[\p{Cc}\\]/u.test(input)) return null;
     try {
@@ -90,7 +100,7 @@ const TickyWorkspace = (() => {
   function catalogue(role, enabled) {
     return APPS.filter(({ id }) => enabled.includes(id)).flatMap(({ id, name, pages, employee }) => {
       if (id === "lunch" && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
-      if (id === "helpdesk" && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
+      if (["helpdesk", "visitors"].includes(id) && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
       const accessible = role === "employee" ? employee : pages;
       return accessible.length ? [{ id, name, pages: accessible }] : [];
     });
@@ -173,7 +183,7 @@ const TickyWorkspace = (() => {
 
   return { ids, defaultIds, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
     isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, withApprovalDeadline,
-    configurationActions, connectedProviders, connectedAudiences, ticketCategories, ticketStatuses, ticketTransitions,
+    configurationActions, connectedProviders, connectedAudiences, ticketCategories, ticketStatuses, ticketTransitions, normalizeTicketTargets, ticketDue, visitStatuses,
     connectedUrl, auditCsv, lunchCsv, lunchChoice, seatReportCsv, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

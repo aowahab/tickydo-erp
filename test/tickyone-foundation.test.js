@@ -99,7 +99,8 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
-      "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk"]);
+      "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
+      "026-helpdesk-ownership", "027-visitors"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -1425,18 +1426,25 @@ test("seat booking scopes desks, enforces one per day, and releases cancelled de
   }
 });
 
-test("helpdesk protects private tickets and records the employee-to-HR workflow", async () => {
+test("helpdesk protects private tickets and records the employee-to-HR workflow", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-14T04:00:00.000Z") });
   const tenant = "helpdesk-alpha";
   const company = "Shared Company";
   const modules = ["people", "audit", "helpdesk"];
-  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]] };
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]], subjects: [
+    ...alpha.subjects, subject("settings", "Sample helpdesk admin", grants("module-admin", "shared")),
+    subject("support", "Sample support operator", grants("hr", "shared")),
+    subject("retail-support", "Retail-only operator", grants("hr", "retail")),
+  ] };
   const db = await database();
   process.env.HR_TENANT_ACCESS = JSON.stringify({
     [digest(key("a"))]: claims(tenant, "operator", "hr"),
     [digest(key("b"))]: claims("helpdesk-beta", "operator", "hr"),
     [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("d"))]: claims(tenant, "support", "hr"),
     [digest(key("e"))]: claims(tenant, "self", "employee"),
     [digest(key("f"))]: claims(tenant, "peer", "employee"),
+    [digest(key("0"))]: claims(tenant, "settings", "module-admin"),
   });
   await provision(db, { tenants: [
     group, { ...beta, id: "helpdesk-beta", entities: [{ ...beta.entities[0], modules }] },
@@ -1449,7 +1457,14 @@ test("helpdesk protects private tickets and records the employee-to-HR workflow"
   assert.equal((await list("c")).status, 403);
   assert.ok(!(await request("c")).body.workspace.apps.some(({ id }) => id === "helpdesk"));
 
+  const target = (account, revision, hours) => action(account, revision, "set-ticket-targets", { entityId: "shared", hours });
   let revision = (await request("a")).body.revision;
+  assert.equal((await target("a", revision, { it: 2 })).status, 403);
+  assert.equal((await target("0", revision, { it: -2 })).status, 400);
+  const hours = await target("0", revision, { it: 2 });
+  assert.equal(hours.status, 200);
+  assert.deepEqual(hours.body.user.entities[0].ticketTargets, { it: 2 });
+  revision = hours.body.revision;
   for (const [key, subjectId] of [["e", "self"], ["f", "peer"]]) {
     const hired = await action("a", revision, "staff", { ...employee(company, subjectId), code: "HELP-" + key });
     assert.equal(hired.status, 200);
@@ -1472,11 +1487,28 @@ test("helpdesk protects private tickets and records the employee-to-HR workflow"
   revision = entered.body.revision;
   const [ticket] = (await list("a", { category: "it", status: "open" })).body.entries;
   assert.equal(ticket.title, submitted.title);
+  assert.equal(ticket.dueAt, "2026-12-14T06:00:00.000Z");
+  assert.equal(ticket.assignee, null);
   assert.ok(!Object.hasOwn(ticket, "description"));
   assert.deepEqual((await list("f")).body.entries, []);
   assert.deepEqual((await list("b")).body.entries, []);
   for (const peer of ["f", "b"]) assert.equal((await detail(peer, ticket.id)).status, 404);
   assert.equal((await detail("e", ticket.id)).body.ticket.description, submitted.description);
+  assert.equal((await detail("e", ticket.id)).body.operators, undefined);
+  const assign = (account, assigneeId) => action(account, revision, "ticket-assign", { company, id: ticket.id, assigneeId });
+  assert.equal((await assign("e", "operator")).status, 403);
+  assert.equal((await assign("a", "retail-support")).status, 404);
+  const assigned = await assign("a", "support");
+  assert.equal(assigned.status, 200);
+  revision = assigned.body.revision;
+  assert.equal((await assign("a", "support")).status, 409);
+  const employeeView = (await detail("e", ticket.id)).body.ticket;
+  assert.equal(employeeView.assignee, "Sample support operator");
+  assert.ok(!Object.hasOwn(employeeView, "assigneeId"));
+  assert.deepEqual((await list("a", { assignment: "unassigned" })).body.entries, []);
+  assert.deepEqual((await list("a", { assignment: "mine" })).body.entries, []);
+  assert.equal((await list("d", { assignment: "mine" })).body.entries[0].id, ticket.id);
+  assert.deepEqual((await list("a", { overdue: true })).body.entries, []);
 
   const update = (account, type, message) => action(account, revision, type, { company, id: ticket.id, message });
   assert.equal((await update("f", "ticket-comment", "Sample snoop")).status, 404);
@@ -1487,10 +1519,17 @@ test("helpdesk protects private tickets and records the employee-to-HR workflow"
   const concurrent = await Promise.all([update("e", "ticket-comment", "Still blocked"), update("a", "ticket-comment", "Checking access")]);
   assert.deepEqual(concurrent.map(({ status }) => status).sort(), [200, 409]);
   revision = concurrent.find(({ status }) => status === 200).body.revision;
+  const adjusted = await target("0", revision, { it: 4 });
+  assert.equal(adjusted.status, 200);
+  revision = adjusted.body.revision;
+  t.mock.timers.setTime(Date.parse("2026-12-14T06:05:00.000Z"));
+  assert.equal((await list("a", { overdue: true })).body.entries[0].dueAt, ticket.dueAt);
   assert.equal((await update("a", "ticket-resolve", "")).status, 400);
   const resolved = await update("a", "ticket-resolve", "Sample permissions restored.");
   assert.equal(resolved.status, 200);
   revision = resolved.body.revision;
+  assert.deepEqual((await list("a", { overdue: true })).body.entries, []);
+  assert.equal((await detail("e", ticket.id)).body.ticket.resolvedAt, "2026-12-14T06:05:00.000Z");
   assert.equal((await update("e", "ticket-comment", "Please recheck")).status, 409);
   assert.deepEqual((await list("e", { status: "open" })).body.entries, []);
   assert.equal((await list("e", { status: "resolved" })).body.entries.length, 1);
@@ -1498,10 +1537,99 @@ test("helpdesk protects private tickets and records the employee-to-HR workflow"
   assert.equal(reopened.status, 200);
   const record = (await detail("a", ticket.id)).body;
   assert.equal(record.ticket.status, "open");
+  assert.equal(record.ticket.dueAt, "2026-12-14T10:05:00.000Z");
+  assert.equal(record.ticket.resolvedAt, null);
   assert.deepEqual(record.history.map(({ action }) => action),
-    ["ticket-reopen", "ticket-resolve", "ticket-comment", "ticket-start", "ticket-submit"]);
+    ["ticket-reopen", "ticket-resolve", "ticket-comment", "ticket-start", "ticket-assign", "ticket-submit"]);
   assert.deepEqual((await detail("e", ticket.id, { before: 3 })).body.history.map(({ seq }) => seq), [2, 1]);
   assert.equal(record.history[0].message, "The issue returned.");
   assert.equal(record.history[0].actor, "Sample requester");
-  assert.equal((await request("a")).body.data.events.filter(({ record }) => record === ticket.id).length, 5);
+  assert.equal((await request("a")).body.data.events.filter(({ record }) => record === ticket.id).length, 6);
+  assert.ok((await request("a")).body.data.events.some(({ action }) => action === "ticket-targets"));
+  await db.run("DELETE FROM tickyone_grant WHERE tenant_id=? AND entity_id='shared' AND subject_id='support' AND role='hr'", [tenant]);
+  assert.equal((await list("a", { assignment: "unassigned" })).body.entries[0].id, ticket.id);
+});
+
+test("visitor scheduling scopes guest records and enforces reception transitions", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-14T04:00:00.000Z") });
+  const tenant = "visitor-alpha";
+  const company = "Shared Company";
+  const modules = ["people", "audit", "visitors"];
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]] };
+  const db = await database();
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("visitor-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("e"))]: claims(tenant, "self", "employee"),
+    [digest(key("f"))]: claims(tenant, "peer", "employee"),
+  });
+  await provision(db, { tenants: [
+    group, { ...beta, id: "visitor-beta", entities: [{ ...beta.entities[0], modules }] },
+  ] });
+
+  const list = (account, values = {}) => request(account, { action: "list-visits", values: { entityId: "shared", ...values } });
+  const plannedDay = "2026-12-15";
+  const planningValues = { company, siteId: "hq", day: plannedDay, visitor: "Fictional supplier", purpose: "Visit sample production site" };
+  assert.equal((await list("c")).status, 403);
+  assert.equal((await list("a", { entityId: "retail" })).status, 403);
+  assert.equal((await list("a", { day: "2026-12-32" })).status, 400);
+  assert.equal((await list("a", { reference: "bad" })).status, 400);
+  assert.deepEqual((await list("a")).body.sites, [{ id: "hq", name: "Head Office" }]);
+  let revision = (await request("a")).body.revision;
+  for (const [account, subjectId] of [["e", "self"], ["f", "peer"]]) {
+    const hired = await action("a", revision, "staff", { ...employee(company, subjectId), code: "VISIT-" + account });
+    assert.equal(hired.status, 200);
+    const person = hired.body.data.staff.find(({ name }) => name === subjectId);
+    await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+      subject(subjectId, "Sample host " + account, [{ role: "employee", entityId: "shared", employeeId: person.id }]),
+    ] }] });
+    assert.equal((await action(account, hired.body.revision, "visit-create", planningValues)).status, 403);
+    const ready = await action("a", hired.body.revision, "activate", { company, id: person.id, documents: "Sample" });
+    assert.equal(ready.status, 200);
+    revision = ready.body.revision;
+  }
+
+  const plan = (account, values = {}) => action(account, revision, "visit-create", { ...planningValues, ...values });
+  assert.equal((await plan("a")).status, 403);
+  assert.equal((await plan("e", { day: "2026-12-13" })).status, 400);
+  assert.equal((await plan("e", { siteId: "missing" })).status, 404);
+  const saved = await plan("e");
+  assert.equal(saved.status, 200);
+  revision = saved.body.revision;
+  assert.deepEqual((await list("a")).body.entries, []);
+  const [visit] = (await list("a", { day: plannedDay, siteId: "hq" })).body.entries;
+  assert.match(visit.reference, /^[0-9A-F]{16}$/);
+  assert.equal(visit.visitor, planningValues.visitor);
+  assert.equal(visit.host, "Sample host e");
+  assert.deepEqual((await list("e", { reference: visit.reference.toLowerCase() })).body.entries, [visit]);
+  assert.deepEqual((await list("f", { reference: visit.reference })).body.entries, []);
+  assert.deepEqual((await list("b", { reference: visit.reference })).body.entries, []);
+
+  const update = (account, type, id = visit.id, atRevision = revision) => action(account, atRevision, type, { company, id });
+  assert.equal((await update("f", "visit-cancel")).status, 404);
+  assert.equal((await update("e", "visit-check-in")).status, 403);
+  assert.equal((await update("b", "visit-check-in", visit.id, (await request("b")).body.revision)).status, 404);
+  assert.equal((await update("a", "visit-check-in")).status, 409);
+  t.mock.timers.setTime(Date.parse("2026-12-15T00:00:00.000Z"));
+  const competing = await Promise.all([update("a", "visit-check-in"), request("a", {
+    action: "visit-check-in", revision, values: { company, id: visit.id },
+  }, secondClient(db, t))]);
+  assert.deepEqual(competing.map(({ status }) => status).sort(), [200, 409]);
+  revision = competing.find(({ status }) => status === 200).body.revision;
+  assert.equal((await update("e", "visit-cancel")).status, 409);
+  const cancelPlan = await plan("e", { visitor: "Fictional second visitor" });
+  revision = cancelPlan.body.revision;
+  const pending = (await list("a", { day: plannedDay })).body.entries.find(({ status }) => status === "planned");
+  const cancelled = await update("e", "visit-cancel", pending.id);
+  assert.equal(cancelled.status, 200);
+  revision = cancelled.body.revision;
+  assert.equal((await update("a", "visit-check-in", pending.id)).status, 409);
+  t.mock.timers.setTime(Date.parse("2026-12-16T00:00:00.000Z"));
+  assert.equal((await update("a", "visit-check-out")).status, 200);
+  const [record] = (await list("a", { reference: visit.reference })).body.entries;
+  assert.deepEqual([record.status, record.checkedInAt, record.checkedOutAt],
+    ["checked-out", "2026-12-15T00:00:00.000Z", "2026-12-16T00:00:00.000Z"]);
+  const audit = (await request("a")).body.data.events.filter(({ record }) => record === visit.id).map(({ action }) => action);
+  assert.deepEqual(audit.sort(), ["visit-check-in", "visit-check-out", "visit-create"]);
 });

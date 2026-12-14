@@ -152,6 +152,8 @@ const demoSeatBookings = [
 ];
 const demoLunchCutoffs = new Map();
 const demoLunchChoices = new Map();
+const demoTicketTargets = new Map();
+const demoTicketOperators = [{ id: "sample-desk-operator", name: "Sandbox HR" }, { id: "sample-support", name: "Sample support operator" }];
 const demoTickets = [{
   id: "sample-helpdesk", company: "Delta Foods", title: "Training room display",
   description: "The display in the training room does not detect the meeting laptop.",
@@ -160,6 +162,11 @@ const demoTickets = [{
   history: [{ seq: 1, action: "ticket-submit", actor: "Sample employee", at: new Date().toISOString() }],
 }];
 let ticketSelection = null;
+const demoVisits = [{
+  id: "sample-visit", company: "Delta Foods", site: "Gazipur", visitor: "Sample guest",
+  host: "Sample host", purpose: "Supplier introduction", reference: "5A6B7C8D1234ABCD", day: today, status: "planned",
+}];
+let visitFilters = null;
 
 const demoConnectedApps = [{
   id: "sample-office", company: "Delta Foods", name: "Microsoft 365 portal", provider: "microsoft",
@@ -475,10 +482,10 @@ function moduleSettings() {
   const catalog = TickyWorkspace.catalogue("hr", TickyWorkspace.ids);
   const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
     id: name, name, branding: demoBranding.get(name) || defaultBranding,
-    notificationChannels: demoAvailable(name), lunchCutoff: demoLunchCutoffs.get(name) || "11:00",
+    notificationChannels: demoAvailable(name), lunchCutoff: demoLunchCutoffs.get(name) || "11:00", ticketTargets: demoTicketTargets.get(name) || {},
     ...(demoModules.get(name) || { modules: TickyWorkspace.ids }),
   }));
-  for (const { id, name, modules, latestChange, notificationChannels, branding, lunchCutoff } of entities) {
+  for (const { id, name, modules, latestChange, notificationChannels, branding, lunchCutoff, ticketTargets } of entities) {
     if (company && company !== name) continue;
     const change = btn("Edit apps", () => modal(
       "Apps for " + name,
@@ -531,7 +538,20 @@ function moduleSettings() {
         }
       },
     )) : null;
-    view.append(el("article", box("line", el("h2", name), box("actions", change, channels, editBranding, editLunch)),
+    const editTickets = modules.includes("helpdesk") ? btn("Edit Helpdesk targets", () => modal(
+      "Helpdesk resolution targets for " + name,
+      Object.entries(TickyWorkspace.ticketCategories).map(([id, label]) => [id, label + " (hours)", "number", ticketTargets[id] || 0]),
+      async (hours) => {
+        const desired = TickyWorkspace.normalizeTicketTargets(hours);
+        if (!desired) throw Error("Use whole hours from 0 to 720 for each ticket category.");
+        if (token) await save("set-ticket-targets", { entityId: id, hours: desired });
+        else if (JSON.stringify(desired) !== JSON.stringify(ticketTargets)) {
+          demoTicketTargets.set(name, desired);
+          logDemoConfiguration(name, "ticket-targets");
+        }
+      }, "Use 0 to turn off a target. Changes apply to new and reopened tickets.",
+    )) : null;
+    view.append(el("article", box("line", el("h2", name), box("actions", change, channels, editBranding, editLunch, editTickets)),
       el("p", catalog.filter((app) => modules.includes(app.id)).map((app) => app.name).join(" · ") || "No apps enabled."),
       el("p", "Notification channels · " + (notificationChannels.map((id) => channelLabels[id]).join(", ") || "Off")),
       el("p", "Branding · " + (branding.displayName || name) + " · " + themeLabels[branding.theme]),
@@ -1490,8 +1510,131 @@ function workplaceDirectory() {
   load(0, "");
 }
 
+function visitorsBoard() {
+  const receptionist = ["hr", "demo"].includes(user.role);
+  const entities = companies().filter((name) => enabled("visitors", name)).map((name) => ({
+    id: token ? user.entities.find((entity) => entity.name === name).id : name, name,
+  }));
+  const chosen = entities.find(({ id }) => id === visitFilters?.entityId) || entities[0];
+  const results = el("div");
+  view.append(results);
+  if (!chosen) {
+    results.append(el("p", "Visitors are unavailable for this company."));
+    return;
+  }
+  const selection = visitFilters?.entityId === chosen.id ? visitFilters : { entityId: chosen.id, day: today };
+  const form = el("form");
+  form.className = "audit-filters";
+  const entity = select(entities.map(({ id, name }) => [id, name]), chosen.id);
+  const date = el("input");
+  date.type = "date";
+  date.value = selection.day;
+  date.required = true;
+  const site = select([["", "All sites"]]);
+  const reference = el("input");
+  reference.type = "search";
+  reference.placeholder = "16-character reference";
+  reference.value = selection.reference || "";
+  const apply = el("button", "Find visits");
+  form.append(el("label", "Visit company", entity), el("label", "Visit date (Dhaka)", date), el("label", "Visit site", site),
+    el("label", "Find by reference", reference), apply);
+  results.before(form);
+  let generation = 0;
+
+  function change(action, values) {
+    if (token) return save(action, values);
+    if (action === "visit-create") {
+      const { company, day, siteId } = values;
+      const location = sandboxSites(company).find(({ id }) => id === siteId);
+      const visitor = values.visitor.trim();
+      const purpose = values.purpose.trim();
+      if (!location || !visitor || visitor.length > 120 || !purpose || purpose.length > 120 || !TickyRoomTime.dayWindow(day) || day < today) {
+        throw Error("Enter a visitor, purpose, and site with a date from today onward.");
+      }
+      demoVisits.unshift({
+        id: crypto.randomUUID(), company, site: location.name, visitor, purpose, host: "Sample host", day, status: "planned",
+        reference: crypto.randomUUID().replaceAll("-", "").slice(0, 16).toUpperCase(),
+      });
+    } else {
+      const visit = demoVisits.find(({ id, company }) => id === values.id && company === values.company);
+      if (!visit) throw Error("Visit unavailable.");
+      const at = new Date().toISOString();
+      if (action === "visit-check-in") Object.assign(visit, { status: "checked-in", checkedInAt: at });
+      else if (action === "visit-check-out") Object.assign(visit, { status: "checked-out", checkedOutAt: at });
+      else Object.assign(visit, { status: "cancelled", cancelledAt: at });
+    }
+  }
+
+  function card(entry, visit, businessDay) {
+    const button = (action, label) => btn(label, () => modal(label, [],
+      () => change(action, { company: entry.name, id: visit.id }), visit.visitor + " · " + visit.site));
+    const plan = visit.status === "planned";
+    const time = [
+      visit.checkedInAt ? "In " + deadlineFormat.format(new Date(visit.checkedInAt)) : null,
+      visit.checkedOutAt ? "Out " + deadlineFormat.format(new Date(visit.checkedOutAt)) : null,
+    ].filter(Boolean).join(" · ");
+    return box("room-card", box("line", el("h3", visit.visitor), el("strong", TickyWorkspace.visitStatuses[visit.status])),
+      el("p", [visit.day, visit.site, visit.host].join(" · ")), el("p", visit.purpose),
+      el("p", "Reference ", el("code", visit.reference)), time ? el("p", time) : null,
+      box("actions", receptionist && plan && visit.day === businessDay ? button("visit-check-in", "Check in") : null,
+        receptionist && visit.status === "checked-in" ? button("visit-check-out", "Check out") : null,
+        plan ? button("visit-cancel", "Cancel visit") : null));
+  }
+
+  function sandbox(entry, filters) {
+    const sites = sandboxSites(entry.name);
+    const location = sites.find(({ id }) => id === filters.siteId);
+    return {
+      day: filters.day, today, sites, canPlan: true, next: null,
+      entries: demoVisits.filter((visit) => visit.company === entry.name && (!location || location.name === visit.site) &&
+        (filters.reference ? visit.reference === filters.reference.toUpperCase() : visit.day === filters.day)),
+    };
+  }
+
+  async function load(entry, values, cursor) {
+    const batch = ++generation;
+    const filters = { entityId: entry.id, ...values };
+    visitFilters = filters;
+    results.replaceChildren(el("p", "Loading visits…"));
+    apply.disabled = true;
+    try {
+      const data = token ? await privateRequest(token, { action: "list-visits", values: { ...filters, cursor } }) : sandbox(entry, filters);
+      if (!results.isConnected || batch !== generation) return;
+      site.replaceChildren(new Option("All sites", ""), ...data.sites.map(({ name, id }) => new Option(name, id)));
+      site.value = filters.siteId || "";
+      const plan = data.canPlan && data.sites.length ? btn("Schedule visit", () => modal("Schedule visit", [
+        ["visitor", "Visitor name"], ["purpose", "Purpose"], ["siteId", "Site", data.sites.map(({ id, name }) => [id, name])],
+        ["day", "Scheduled date (Dhaka)", "date", filters.day < data.today ? data.today : filters.day],
+      ], async (values) => {
+        await change("visit-create", { ...values, company: entry.name });
+        visitFilters = { entityId: entry.id, day: values.day, siteId: values.siteId };
+      })) : null;
+      results.replaceChildren(el("article", box("line", el("h2", entry.name), plan),
+        data.entries.length ? data.entries.map((visit) => card(entry, visit, data.today)) : el("p", "No visits match."),
+        cursor || data.next ? box("actions", cursor ? btn("First visits", () => load(entry, values)) : null,
+          data.next ? btn("Next visits", () => load(entry, values, data.next)) : null) : null));
+    } catch (error) {
+      if (results.isConnected && batch === generation) results.replaceChildren(el("p", error.message));
+    } finally {
+      if (batch === generation) apply.disabled = false;
+    }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    load(entities.find(({ id }) => id === entity.value), {
+      day: date.value, siteId: site.value || undefined, reference: reference.value.trim() || undefined,
+    });
+  };
+  entity.onchange = () => {
+    reference.value = "";
+    load(entities.find(({ id }) => id === entity.value), { day: date.value });
+  };
+  const { entityId, ...initial } = selection;
+  load(chosen, initial);
+}
+
 function helpdeskBoard() {
-  const { ticketCategories, ticketStatuses, ticketTransitions } = TickyWorkspace;
+  const { ticketCategories, ticketStatuses, ticketTransitions, ticketDue } = TickyWorkspace;
   const isOperator = user.role === "hr" || user.role === "demo";
   const entities = companies().filter((name) => enabled("helpdesk", name)).map((name) => ({
     id: token ? user.entities.find((entity) => entity.name === name).id : name, name,
@@ -1506,16 +1649,26 @@ function helpdeskBoard() {
   const entity = select(entities.map(({ id, name }) => [id, name]), chosen.id);
   const status = select([["", "All statuses"], ...Object.entries(ticketStatuses)]);
   const category = select([["", "All categories"], ...Object.entries(ticketCategories)]);
+  const assignment = select([["", "Any assignment"], ["mine", "Assigned to me"], ["unassigned", "Unassigned"]]);
+  const overdue = el("input");
+  overdue.type = "checkbox";
   const filters = box("audit-filters", el("label", "Ticket company", entity),
-    el("label", "Status", status), el("label", "Category", category));
+    el("label", "Status", status), el("label", "Category", category), isOperator ? el("label", "Assignment", assignment) : null,
+    isOperator ? el("label", overdue, " Overdue only") : null);
   results.before(filters);
   let loadId = 0;
   const dateLabel = (at) => deadlineFormat.format(new Date(at));
+  const isOverdue = ({ status, dueAt }) => status !== "resolved" && dueAt && dueAt < new Date().toISOString();
+  const targetLabel = ({ dueAt, resolvedAt }) => dueAt ? resolvedAt ? (
+    resolvedAt <= dueAt ? "Resolved within target" : "Resolved after target"
+  ) : "Due " + dateLabel(dueAt) : null;
   const actions = { "ticket-submit": "Submitted", "ticket-start": "Work started", "ticket-comment": "Reply",
-    "ticket-resolve": "Resolved", "ticket-reopen": "Reopened" };
+    "ticket-resolve": "Resolved", "ticket-reopen": "Reopened", "ticket-assign": "Assignment changed" };
 
   function demoChange(action, values) {
-    const at = new Date().toISOString();
+    const now = Date.now();
+    const at = new Date(now).toISOString();
+    const goals = demoTicketTargets.get(values.company) || {};
     if (action === "ticket-submit") {
       const { title, description, category } = values;
       if (!title.trim() || title.trim().length > 120 || !description.trim() || description.trim().length > 3000) {
@@ -1524,19 +1677,28 @@ function helpdeskBoard() {
       demoTickets.unshift({
         ...values, id: crypto.randomUUID(), title: title.trim(), description: description.trim(), category,
         status: "open", requester: "Sample employee", createdAt: at, updatedAt: at,
-        history: [{ seq: 1, at, action, actor: "Sample employee" }],
+        dueAt: ticketDue(goals[category], now), history: [{ seq: 1, at, action, actor: "Sample employee", dueAt: ticketDue(goals[category], now) }],
       });
       return;
     }
     const ticket = demoTickets.find(({ id, company }) => id === values.id && company === values.company);
     if (!ticket) throw Error("Ticket unavailable.");
-    if (action !== "ticket-start" && (!values.message?.trim() || values.message.trim().length > 3000)) {
+    let note = values.message?.trim();
+    if (action === "ticket-assign") {
+      const assigned = demoTicketOperators.find(({ id }) => id === values.assigneeId);
+      ticket.assigneeId = assigned?.id;
+      ticket.assignee = assigned?.name;
+      note = assigned ? "Assigned to " + assigned.name : "Assignment cleared";
+    } else if (action !== "ticket-start" && (!note || note.length > 3000)) {
       throw Error("Enter a message of up to 3,000 characters.");
     }
+    if (action === "ticket-reopen") ticket.dueAt = ticketDue(goals[ticket.category], now);
+    ticket.resolvedAt = action === "ticket-resolve" ? at : null;
     ticket.status = ticketTransitions[action]?.to || ticket.status;
     ticket.updatedAt = at;
     ticket.history.unshift({
-      seq: ticket.history.length + 1, at, action, actor: isOperator ? "Sandbox HR" : "Sample employee", message: values.message?.trim(),
+      seq: ticket.history.length + 1, at, action, actor: isOperator ? "Sandbox HR" : "Sample employee", message: note,
+      dueAt: ["ticket-resolve", "ticket-reopen"].includes(action) ? ticket.dueAt : null,
     });
   }
 
@@ -1549,9 +1711,10 @@ function helpdeskBoard() {
     const history = el("ul");
     const older = el("div");
     function showEvents(items) {
-      for (const { action, message, actor, at } of items) {
+      for (const { action, message, actor, at, dueAt } of items) {
         history.append(el("li", el("strong", actions[action]), el("small", " · " + actor + " · " + dateLabel(at)),
-          message ? box("notice-copy", message) : null));
+          message ? box("notice-copy", message) : null,
+          dueAt ? el("p", targetLabel({ dueAt, resolvedAt: action === "ticket-resolve" ? at : null })) : null));
       }
     }
     function earlier(cursor) {
@@ -1575,11 +1738,15 @@ function helpdeskBoard() {
       (values) => submit(action, { ...values, company: entry.name, id: ticket.id }), ticket.title));
     const command = [];
     if (ticket.status !== "resolved") command.push(button("ticket-comment", "Reply", "Message"));
+    if (isOperator && ticket.status !== "resolved") command.push(btn("Assign ticket", () => modal("Assign ticket", [
+      ["assigneeId", "Operator", [["", "Unassigned"], ...data.operators.map(({ id, name }) => [id, name])], ticket.assigneeId || "", true],
+    ], ({ assigneeId }) => submit("ticket-assign", { company: entry.name, id: ticket.id, assigneeId }), ticket.title)));
     if (isOperator && ticket.status === "open") command.push(button("ticket-start", "Start work"));
     if (isOperator && ticket.status !== "resolved") command.push(button("ticket-resolve", "Resolve ticket", "Resolution"));
     if (ticket.status === "resolved") command.push(button("ticket-reopen", "Reopen ticket", "Reason"));
     results.replaceChildren(el("article", box("line", el("h2", ticket.title), btn("Back to tickets", () => load())),
       el("p", [ticketStatuses[ticket.status], ticketCategories[ticket.category], ticket.requester, dateLabel(ticket.createdAt)].join(" · ")),
+      el("p", [ticket.assignee ? "Assigned to " + ticket.assignee : "Unassigned", targetLabel(ticket)].filter(Boolean).join(" · ")),
       box("notice-copy", ticket.description), box("actions", command), el("h3", "Updates"), history, older));
     showEvents(data.history);
     earlier(data.next);
@@ -1592,7 +1759,7 @@ function helpdeskBoard() {
     try {
       const sample = !token && demoTickets.find(({ id: rowId, company }) => rowId === id && company === entry.name);
       const data = token ? await privateRequest(token, { action: "get-ticket", values: { entityId: entry.id, id } })
-        : { ticket: sample, history: sample.history, next: null };
+        : { ticket: sample, history: sample.history, next: null, operators: demoTicketOperators };
       if (results.isConnected && generation === loadId) showTicket(entry, data);
     } catch (error) {
       if (results.isConnected && generation === loadId) results.replaceChildren(el("p", error.message), btn("Back to tickets", () => load()));
@@ -1608,17 +1775,21 @@ function helpdeskBoard() {
     ], (values) => submit("ticket-submit", { ...values, company: entry.name })));
     results.replaceChildren(el("p", "Loading tickets…"));
     try {
-      const selected = { entityId: entry.id, status: status.value || undefined, category: category.value || undefined, cursor };
+      const selected = { entityId: entry.id, status: status.value || undefined, category: category.value || undefined,
+        assignment: isOperator && assignment.value ? assignment.value : undefined, overdue: isOperator && overdue.checked ? true : undefined, cursor };
       const data = token ? await privateRequest(token, { action: "list-tickets", values: selected }) : {
         canSubmit: true, next: null,
         entries: demoTickets.filter((ticket) => ticket.company === entry.name &&
-          (!selected.status || ticket.status === selected.status) && (!selected.category || ticket.category === selected.category)),
+          (!selected.status || ticket.status === selected.status) && (!selected.category || ticket.category === selected.category) &&
+          (!selected.overdue || isOverdue(ticket)) && (!selected.assignment ||
+            (selected.assignment === "mine" ? ticket.assigneeId === demoTicketOperators[0].id : !ticket.assigneeId))),
       };
       if (!results.isConnected || generation !== loadId) return;
       results.replaceChildren(el("article", box("line", el("h2", entry.name), data.canSubmit ? newTicket : null),
         data.entries.length ? data.entries.map((ticket) => box("room-card", box("line",
           el("h3", ticket.title), btn("View ticket", () => openTicket(entry, ticket.id))),
-        el("p", [ticketStatuses[ticket.status], ticketCategories[ticket.category], isOperator ? ticket.requester : null].filter(Boolean).join(" · "))))
+        el("p", [ticketStatuses[ticket.status], ticketCategories[ticket.category], isOperator ? ticket.requester : null].filter(Boolean).join(" · ")),
+        el("p", [ticket.assignee || "Unassigned", isOverdue(ticket) ? "Overdue" : targetLabel(ticket)].filter(Boolean).join(" · "))))
           : el("p", "No tickets match."),
         cursor || data.next ? box("actions", cursor ? btn("First tickets", () => load()) : null,
           data.next ? btn("Next tickets", () => load(data.next)) : null) : null));
@@ -1627,7 +1798,7 @@ function helpdeskBoard() {
     }
   }
 
-  entity.onchange = status.onchange = category.onchange = () => load();
+  entity.onchange = status.onchange = category.onchange = assignment.onchange = overdue.onchange = () => load();
   if (ticketSelection?.id && ticketSelection.entityId === chosen.id) openTicket(chosen, ticketSelection.id);
   else load();
 }
@@ -1812,7 +1983,7 @@ function render() {
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
   if (demoSettings) {
-    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory", "lunch", "seats", "helpdesk"].includes(id))) {
+    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory", "lunch", "seats", "helpdesk", "visitors"].includes(id))) {
       if (!Object.values(navigation).flat().includes(app.pages[0])) navigation.WORKSPACE.push(app.pages[0]);
     }
   }
@@ -1822,6 +1993,7 @@ function render() {
   if (!Object.values(navigation).flat().includes(page)) page = tenantAdmin ? "Organization" : admin ? "Module settings" : "Apps";
   if (page !== "People & access") issuedPreview = null;
   if (page !== "Helpdesk") ticketSelection = null;
+  if (page !== "Visitors") visitFilters = null;
   const nav = $("nav");
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {
@@ -1921,6 +2093,8 @@ function render() {
     seatBoard(tools);
   } else if (page === "Helpdesk") {
     helpdeskBoard();
+  } else if (page === "Visitors") {
+    visitorsBoard();
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");

@@ -23,11 +23,12 @@ const directory = require("./directory");
 const lunch = require("./lunch");
 const seats = require("./seats");
 const helpdesk = require("./helpdesk");
+const visitors = require("./visitors");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
 const adminActions = ["set-modules", "set-notification-policy", "set-branding", "set-approval-routes", "set-approval-deadlines",
-  "set-approval-escalation", "set-lunch-cutoff", ...connectedApps.actions];
+  "set-approval-escalation", "set-lunch-cutoff", "set-ticket-targets", ...connectedApps.actions];
 
 async function access(tx, claims, kind, action) {
   const { tenantId, subjectId, role } = claims;
@@ -148,6 +149,14 @@ async function manageSettings(tx, claims, context, body) {
         });
         entity.revision = revision;
       }
+    } else if (body.action === "set-ticket-targets") {
+      const revision = await helpdesk.setTargets(tx, tenantId, entity, body.values.hours);
+      if (revision !== null) {
+        await recordAudit(tx, claims, entity, {
+          id: crypto.randomUUID(), actor: actor.name, action: "ticket-targets", record: entity.id, at: new Date().toISOString(),
+        });
+        entity.revision = revision;
+      }
     } else {
       const changed = await connectedApps.change(tx, claims, entity, body.action, body.values);
       if (changed) {
@@ -167,6 +176,7 @@ async function manageSettings(tx, claims, context, body) {
       id, name, modules, latestChange, branding, notificationChannels: await notifications.policy(tx, tenantId, id),
       deliverySummary: await notifications.deliverySummary(tx, tenantId, id),
       ...(modules.includes("lunch") ? { lunchCutoff: await lunch.cutoffFor(tx, tenantId, id) } : {}),
+      ...(modules.includes("helpdesk") ? { ticketTargets: await helpdesk.targets(tx, tenantId, id) } : {}),
       approvalRoutes, finalApprovalRoutes, approvalHours, escalationReviewer, reviewers: await routing.reviewers(tx, tenantId, id),
     });
     data.companies.push({ id, company: name });
@@ -321,6 +331,10 @@ async function write(tx, claims, context, body) {
     await helpdesk.change(tx, claims, context.actor.name, entity, body.action, body.values);
     return;
   }
+  if (workspaceApps.moduleFor(body.action) === "visitors") {
+    await visitors.change(tx, claims, context.actor.name, entity, body.action, body.values);
+    return;
+  }
   if (workspaceApps.moduleFor(body.action) === "rooms") {
     await meetingRooms.change(tx, claims, context.actor.name, entity, body.action, body.values);
     return;
@@ -393,6 +407,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "seat-report") return seats.report(tx, claims, context.workspaces, body.values);
       if (body.action === "list-tickets") return helpdesk.list(tx, claims, context.workspaces, body.values);
       if (body.action === "get-ticket") return helpdesk.detail(tx, claims, context.workspaces, body.values);
+      if (body.action === "list-visits") return visitors.list(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);
       return read(tx, claims, context);
