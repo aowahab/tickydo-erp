@@ -103,7 +103,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
       "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
-      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations", "040-interview-responses", "041-policy-search", "042-policy-acknowledgements", "043-exam-draft-usage", "044-learning-hub"]);
+      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations", "040-interview-responses", "041-policy-search", "042-policy-acknowledgements", "043-exam-draft-usage", "044-learning-hub", "045-course-certificates"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -2046,6 +2046,8 @@ test("Learning Hub publishes immutable courses and records company-scoped employ
   assert.equal((await read("f", "course-detail", { id })).status, 404);
   assert.equal((await read("f", "course-lesson-complete", { id, lesson: 1, employeeId: people[0].grants[0].employeeId })).status, 404);
   assert.equal((await read("a", "course-lesson-complete", { id, lesson: 1 })).status, 403);
+  assert.deepEqual((await read("e", "course-history")).body.entries, []);
+  assert.equal((await read("a", "course-history")).status, 403);
   assert.equal((await read("e", "course-lesson-complete", { id, lesson: 2 })).status, 409);
   const mark = (lesson, connection) => read("e", "course-lesson-complete", { id, lesson }, connection);
   const [first, repeated] = await Promise.all([mark(1), mark(1, secondClient(db, t))]);
@@ -2064,6 +2066,41 @@ test("Learning Hub publishes immutable courses and records company-scoped employ
   const roster = (await read("a", "course-detail", { id })).body;
   assert.deepEqual(roster.totals, { assigned: 1, completed: 1 });
   assert.deepEqual(roster.entries.map(({ employeeName, completedAt }) => [employeeName, completedAt]), [["Fictional learner", completed.completedAt]]);
+  const certificateId = roster.entries[0].certificateId;
+  assert.match(certificateId, /^[a-f0-9-]{36}$/);
+  const certificate = (await read("e", "course-certificate", { id: certificateId })).body.certificate;
+  assert.deepEqual([certificate.employeeName, certificate.title, certificate.company, certificate.completedAt, certificate.issuedAt],
+    ["Fictional learner", "Updated fictional course", company, completed.completedAt, completed.completedAt]);
+  assert.deepEqual((await read("e", "course-history")).body.entries.map(({ id }) => id), [certificateId]);
+  assert.equal((await read("f", "course-certificate", { id: certificateId })).status, 404);
+  assert.equal((await read("b", "course-certificate", { id: certificateId })).status, 404);
+  assert.equal((await read("c", "course-certificate", { id: certificateId })).status, 403);
+  assert.equal((await read("a", "course-certificate", { id: certificateId })).status, 200);
+
+  await db.tx(async (tx) => {
+    await tx.run(`INSERT INTO tickyone_course (tenant_id,entity_id,id,title,description,lessons,lesson_count,status,created_at)
+      VALUES (?,'shared','legacy-course','Older sample course','Fixture','["Sample"]',1,'published','2026-01-01T00:00:00.000Z')`, [tenant]);
+    await tx.run(`INSERT INTO tickyone_course_assignment
+      (tenant_id,entity_id,course_id,employee_id,employee_name,due_on,assigned_at,completed_lessons,completed_at)
+      VALUES (?,'shared','legacy-course',?,'Fictional peer','2026-01-03','2026-01-01T00:00:00.000Z',1,'2026-01-02T00:00:00.000Z')`,
+    [tenant, people[1].grants[0].employeeId]);
+    const { backfill } = require("../hr/foundation/migrations/045-course-certificates");
+    await backfill(tx);
+    await backfill(tx);
+  });
+  const [oldCertificate] = (await read("f", "course-history")).body.entries;
+  assert.equal(oldCertificate.completedAt, "2026-01-02T00:00:00.000Z");
+  assert.equal(oldCertificate.issuedAt, completed.completedAt);
+  assert.equal((await read("e", "course-history")).body.entries[0].id, certificateId);
+
+  assert.equal((await change("course-certificate-revoke", { id: certificateId, reason: "Fictional issuance correction" })).status, 200);
+  assert.equal((await change("course-certificate-revoke", { id: certificateId, reason: "Retry" })).status, 409);
+  const revoked = (await read("e", "course-certificate", { id: certificateId })).body.certificate;
+  assert.equal(revoked.revokedAt, completed.completedAt);
+  assert.equal(revoked.revocationReason, undefined);
+  assert.equal((await read("a", "course-certificate", { id: certificateId })).body.certificate.revocationReason, "Fictional issuance correction");
+  assert.equal((await mark(2)).body.completedAt, completed.completedAt);
+  assert.equal((await read("e", "course-history")).body.entries[0].revokedAt, completed.completedAt);
   const audit = await db.all("SELECT action FROM tickyone_audit WHERE tenant_id=? AND action LIKE 'course-%complete' ORDER BY action", [tenant]);
   assert.deepEqual(audit.map(({ action }) => action), ["course-complete", "course-lesson-complete"]);
 });

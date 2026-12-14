@@ -31,6 +31,7 @@ const workplaceInbox = require("./workplace-inbox");
 const workplaceOverview = require("./workplace-overview");
 const examBank = require("./exam-bank");
 const learning = require("./learning");
+const courseCertificates = require("./course-certificates");
 const examDrafts = require("./exam-drafts");
 const examAttempts = require("./exam-attempts");
 const knowledge = require("./knowledge");
@@ -343,6 +344,10 @@ async function write(tx, kind, claims, context, body) {
   requireRevision(body, entity);
   const onboarding = body.action === "application-onboard" ? await hiringHandoffs.prepareOnboarding(tx, kind, claims, entity, body.values) : null;
   if (onboarding) body = { ...body, action: "staff", values: onboarding.values };
+  if (body.action === "course-certificate-revoke") {
+    await courseCertificates.revoke(tx, claims, context.actor.name, entity, body.values);
+    return;
+  }
   if (workspaceApps.moduleFor(body.action) === "learning") {
     await learning.change(tx, claims, context.actor.name, entity, body.action, body.values, contentFor(entity).staff);
     return;
@@ -497,6 +502,11 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "list-trips") return transport.list(tx, claims, context.workspaces, body.values);
       if (body.action === "transport-passengers") return transport.passengers(tx, claims, context.workspaces, body.values);
       if (body.action === "workplace-overview") return workplaceOverview.summary(tx, claims, context.workspaces, body.values);
+      if (["course-certificate", "course-history"].includes(body.action)) {
+        const entity = learning.companyFor(claims, context.workspaces, body.values);
+        return body.action === "course-history" ? courseCertificates.history(tx, claims, entity, body.values) :
+          courseCertificates.detail(tx, claims, entity, body.values);
+      }
       if (body.action === "course-list") return learning.list(tx, claims, context.workspaces, body.values);
       if (body.action === "course-detail") return learning.detail(tx, claims, context.workspaces, body.values);
       if (body.action === "course-lesson-complete") {

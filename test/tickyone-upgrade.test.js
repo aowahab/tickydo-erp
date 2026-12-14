@@ -32,6 +32,14 @@ async function oldFixture(file) {
       await tx.run("INSERT INTO tickyone_migration (id,applied_at) VALUES ('034-policy-library','2026-01-01T00:00:00.000Z')");
       for (const sql of require("../hr/foundation/migrations/039-ai-operations")) await tx.run(sql);
       await tx.run("INSERT INTO tickyone_migration (id,applied_at) VALUES ('039-ai-operations','2026-01-01T00:00:00.000Z')");
+      for (const sql of require("../hr/foundation/migrations/044-learning-hub")) await tx.run(sql);
+      await tx.run("INSERT INTO tickyone_migration (id,applied_at) VALUES ('044-learning-hub','2026-01-01T00:00:00.000Z')");
+      await tx.run(`INSERT INTO tickyone_course (tenant_id,entity_id,id,title,description,lessons,lesson_count,status,created_at)
+        VALUES ('older','company','older-course','Older fictional course','X','["Lesson"]',1,'archived','2026-01-01T00:00:00.000Z')`);
+      await tx.run(`INSERT INTO tickyone_course_assignment
+        (tenant_id,entity_id,course_id,employee_id,employee_name,due_on,assigned_at,completed_lessons,completed_at)
+        VALUES ('older','company','older-course','staff','Original Fictional Staff','2026-01-03','2026-01-01T00:00:00.000Z',1,'2026-01-02T00:00:00.000Z'),
+          ('older','company','older-course','pending','Pending Fictional Staff','2026-01-03','2026-01-01T00:00:00.000Z',0,NULL)`);
       await tx.run(`INSERT INTO tickyone_ai_operation (tenant_id,id,day,feature,source_count,started_at,outcome)
         VALUES ('older','sample-run','2026-01-02','policies',2,'2026-01-02T00:00:00.000Z','answered')`);
       await tx.run("INSERT INTO tickyone_module_selection (tenant_id,entity_id,modules) VALUES ('older','company',?)",
@@ -102,6 +110,11 @@ test("upgrading an existing P1 SQLite database preserves its records, access, an
     assert.ok(migrations.some(({ id }) => id === "042-policy-acknowledgements"));
     assert.ok(migrations.some(({ id }) => id === "043-exam-draft-usage"));
     assert.ok(migrations.some(({ id }) => id === "044-learning-hub"));
+    assert.ok(migrations.some(({ id }) => id === "045-course-certificates"));
+    const certificates = await db.all("SELECT employee_id,course_title,completed_at FROM tickyone_course_certificate WHERE tenant_id='older'");
+    assert.deepEqual(certificates.map((row) => ({ ...row })), [{
+      employee_id: "staff", course_title: "Older fictional course", completed_at: "2026-01-02T00:00:00.000Z",
+    }]);
     const aiRun = await db.get("SELECT id,feature,source_count,outcome FROM tickyone_ai_operation WHERE tenant_id='older'");
     assert.deepEqual({ ...aiRun }, { id: "sample-run", feature: "policies", source_count: 2, outcome: "answered" });
     const queue = await db.get("SELECT kind,status,notice_id FROM tickyone_notification_outbox WHERE tenant_id='older'");

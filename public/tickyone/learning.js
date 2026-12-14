@@ -18,7 +18,7 @@ const TickyLearning = (() => {
     .map((course) => ({ id: "course:" + course.id, company: course.company, module: "learning", destination: "Learning Hub",
       record: course.id, title: course.title, status: "Course assigned", requiresAction: true, actions: [] }));
 
-  function show({ view, el, box, btn, modal, select, role, entities, today, sampleStaff, request, save }) {
+  function show({ view, el, box, btn, modal, select, role, entities, today, sampleStaff, request, save, printDocument }) {
     const entity = entities.find(({ id }) => id === state.companyId) || entities[0];
     if (!entity) return;
     if (state.companyId !== entity.id) state = { companyId: entity.id };
@@ -36,6 +36,14 @@ const TickyLearning = (() => {
         return { entries: courses.filter((course) => employee ? course.entries.length : !values.status || course.status === values.status)
           .map((course) => ({ ...course, lessonCount: course.lessons.length, ...(employee ? course.entries[0] : {}) })) };
       }
+      if (action === "course-history" || action === "course-certificate") {
+        const certificates = courses.flatMap((course) => (employee ? course.entries.slice(0, 1) : course.entries)
+          .flatMap((entry) => entry.certificate ? [entry.certificate] : []));
+        if (action === "course-history") return { entries: certificates.sort((a, b) => b.completedAt.localeCompare(a.completedAt)) };
+        const certificate = certificates.find(({ id }) => id === values.id);
+        if (!certificate) throw Error("Certificate unavailable.");
+        return { certificate };
+      }
       const course = courses.find(({ id }) => id === values.id);
       const record = { ...course, lessonCount: course.lessons.length };
       if (employee) return { course: { ...record, ...course.entries[0] } };
@@ -46,6 +54,12 @@ const TickyLearning = (() => {
 
     async function write(action, values) {
       if (save) return save(action, { company: entity.name, ...values });
+      if (action === "course-certificate-revoke") {
+        const { certificate } = await read("course-certificate", { id: values.id });
+        if (!values.reason.trim() || values.reason.trim().length > 120) throw Error("Enter a reason of up to 120 characters.");
+        Object.assign(certificate, { revokedAt: new Date().toISOString(), revocationReason: values.reason.trim() });
+        return;
+      }
       const course = sample.find(({ id }) => id === values.id);
       if (["course-create", "course-edit"].includes(action)) {
         const { title, description, lessons } = values;
@@ -77,10 +91,73 @@ const TickyLearning = (() => {
       });
     }
 
-    const progress = (entry, total) => entry.completedAt ? "Completed · " + TickyRoomTime.localInput(Date.parse(entry.completedAt)).slice(0, 10) + " (Dhaka)" :
+    const date = (stamp) => TickyRoomTime.localInput(Date.parse(stamp)).slice(0, 10) + " (Dhaka)";
+    const progress = (entry, total) => entry.completedAt ? "Completed · " + date(entry.completedAt) :
       entry.completedLessons + " of " + total + " lessons complete · Due " + entry.dueOn + " (Dhaka)" + (entry.dueOn < today ? " · Overdue" : "");
     const pager = (cursor, next) => box("actions", cursor ? btn("First page", () => load()) : null,
       next ? btn("Next page", () => load(next)) : null);
+
+    function openCertificate(id) {
+      state.certificateId = id;
+      load();
+    }
+
+    function checkCertificate() {
+      modal("Check certificate", [["reference", "Certificate reference"]], async ({ reference }) => {
+        const id = reference.trim().toLowerCase();
+        await read("course-certificate", { id });
+        state.certificateId = id;
+      }, "Enter the reference for a certificate issued by this company.");
+    }
+
+    function history({ entries, next }, cursor) {
+      const records = entries.map((record) => box("room-card",
+        box("line", el("h3", record.title), btn("View certificate", () => openCertificate(record.id))),
+        el("p", "Completed " + date(record.completedAt) + (record.revokedAt ? " · Certificate revoked" : ""))));
+      output.replaceChildren(el("article", el("h2", "Learning record"),
+        records.length ? el("div", ...records) : el("p", "Your completed courses will appear here."),
+        cursor || next ? pager(cursor, next) : null));
+    }
+
+    function credential(certificate) {
+      return box("course-credential", el("h2", "Course completion certificate"),
+        role === "demo" ? el("p", "Sample certificate · Fictional data") : null,
+        el("p", certificate.company), el("h3", certificate.employeeName), el("p", "Completed"),
+        el("h3", certificate.title), el("p", date(certificate.completedAt)),
+        el("p", "Issued " + date(certificate.issuedAt)), el("p", "Certificate reference · " + certificate.id));
+    }
+
+    function backFromCertificate() {
+      state.certificateId = undefined;
+      load();
+    }
+
+    function certificateView(certificate) {
+      const status = el("output");
+      status.setAttribute("role", "status");
+      const print = btn("Open printable certificate", async (event) => {
+        const control = event.currentTarget;
+        control.disabled = true;
+        try {
+          const latest = await read("course-certificate", { id: certificate.id });
+          if (!control.isConnected) return;
+          if (latest.certificate.revokedAt) load();
+          else printDocument(credential(latest.certificate));
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          control.disabled = false;
+        }
+      });
+      const revoke = !employee && !certificate.revokedAt ? btn("Revoke certificate", () => modal("Revoke certificate", [
+        ["reason", "Reason"],
+      ], (values) => write("course-certificate-revoke", { ...values, id: certificate.id }), certificate.title)) : null;
+      output.replaceChildren(el("article",
+        box("actions", btn("Back to learning", backFromCertificate), certificate.revokedAt ? null : print, revoke),
+        certificate.revokedAt ? el("div", el("h2", "Certificate revoked"), el("p", certificate.title),
+          el("p", "Revoked " + date(certificate.revokedAt)), certificate.revocationReason && !employee ? el("p", certificate.revocationReason) : null)
+          : credential(certificate), status));
+    }
 
     function catalog({ entries, next }, cursor) {
       const status = select([["", "All statuses"], ...Object.entries(statuses)], state.status || "");
@@ -90,7 +167,7 @@ const TickyLearning = (() => {
       el("p", employee ? progress(course, course.lessonCount) : statuses[course.status] + " · " + course.lessonCount + " lessons"),
       el("p", course.description)));
       output.replaceChildren(el("article", box("line", el("h2", employee ? "My courses" : "Course catalogue"),
-        employee ? null : btn("New course", () => editor(), "primary")),
+        employee ? null : box("actions", btn("New course", () => editor(), "primary"), btn("Check certificate", checkCertificate))),
       employee ? null : el("label", "Course status", status),
       cards.length ? el("div", ...cards) : el("p", employee ? "No courses assigned yet." : "No courses match this selection."),
       cursor || next ? pager(cursor, next) : null));
@@ -100,6 +177,7 @@ const TickyLearning = (() => {
       const transition = (action, caption, summary = course.title) => btn(caption, () =>
         modal(caption, [], () => write(action, { id: course.id }), summary));
       const controls = [];
+      if (employee && course.certificateId) controls.push(btn("View certificate", () => openCertificate(course.certificateId)));
       if (!employee && course.status === "draft") controls.push(btn("Edit draft", () => editor(course)),
         transition("course-publish", "Publish course", "Published lessons are fixed for all learners."));
       if (!employee && course.status === "published") {
@@ -121,14 +199,20 @@ const TickyLearning = (() => {
               else {
                 const assignment = sample.find(({ id }) => id === course.id).entries[0];
                 assignment.completedLessons = number;
-                if (number === course.lessonCount) assignment.completedAt = new Date().toISOString();
+                if (number === course.lessonCount) {
+                  assignment.completedAt = new Date().toISOString();
+                  assignment.certificateId = crypto.randomUUID();
+                  assignment.certificate = { id: assignment.certificateId, title: course.title, company: entity.name,
+                    employeeName: assignment.employeeName, completedAt: assignment.completedAt, issuedAt: assignment.completedAt };
+                }
               }
             }, course.title)) : null);
       });
       const roster = totals ? el("section", el("h3", "Assignment progress"),
         el("p", totals.completed + " of " + totals.assigned + " completed"),
         entries.length ? el("ul", ...entries.map((entry) => el("li", el("strong", entry.employeeName),
-          el("p", progress(entry, course.lessonCount))))) : null, cursor || next ? pager(cursor, next) : null) : null;
+          el("p", progress(entry, course.lessonCount)), entry.certificateId ? btn("View certificate", () => openCertificate(entry.certificateId)) : null)))
+          : null, cursor || next ? pager(cursor, next) : null) : null;
       output.replaceChildren(el("article", box("line", el("h2", course.title),
         btn(employee ? "Back to my courses" : "Back to catalogue", () => { state.id = undefined; load(); })),
       el("p", employee ? progress(course, course.lessonCount) : statuses[course.status]), el("p", course.description),
@@ -139,7 +223,13 @@ const TickyLearning = (() => {
       const key = ++version;
       output.replaceChildren(el("p", "Loading courses…"));
       try {
-        if (state.id) {
+        if (state.certificateId) {
+          const { certificate } = await read("course-certificate", { id: state.certificateId });
+          if (output.isConnected && key === version) certificateView(certificate);
+        } else if (state.history) {
+          const data = await read("course-history", { cursor });
+          if (output.isConnected && key === version) history(data, cursor);
+        } else if (state.id) {
           const data = await read("course-detail", { id: state.id, after: cursor });
           if (output.isConnected && key === version) detail(data, cursor);
         } else {
@@ -148,6 +238,7 @@ const TickyLearning = (() => {
         }
       } catch (error) {
         if (output.isConnected && key === version) output.replaceChildren(el("p", error.message),
+          state.certificateId ? btn("Back to learning", backFromCertificate) :
           state.id ? btn(employee ? "Back to my courses" : "Back to catalogue", () => { state.id = undefined; load(); }) : null);
       }
     }
@@ -157,8 +248,10 @@ const TickyLearning = (() => {
       version++;
       filters.remove();
       output.remove();
-      show({ view, el, box, btn, modal, select, role, entities, today, sampleStaff, request, save });
+      show({ view, el, box, btn, modal, select, role, entities, today, sampleStaff, request, save, printDocument });
     }
+    if (employee) filters.append(btn(state.history ? "My courses" : "Learning record",
+      () => switchView({ companyId: entity.id, employeeDemo: state.employeeDemo, history: !state.history })));
     if (role === "demo") filters.append(btn(employee ? "Manage courses" : "Try employee view",
       () => switchView({ companyId: entity.id, employeeDemo: !employee })));
     company.onchange = () => switchView({ companyId: company.value, employeeDemo: state.employeeDemo });

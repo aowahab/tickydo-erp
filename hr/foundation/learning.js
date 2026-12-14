@@ -4,11 +4,15 @@ const { randomUUID } = require("node:crypto");
 const { AppError } = require("../../lib/errors");
 const { validId, safeLabel } = require("./policy");
 const { advanceCompanyRevision } = require("./store");
+const certificates = require("./course-certificates");
 const { dayWindow, localInput } = require("../../public/tickyone/room-time");
 
 const pageSize = 30;
 const states = ["draft", "published", "archived"];
 const utcPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const certificateFields = 'k.id AS "certificateId",k.revoked_at AS "certificateRevokedAt"';
+const certificateJoin = `LEFT JOIN tickyone_course_certificate k ON k.tenant_id=a.tenant_id
+  AND k.entity_id=a.entity_id AND k.course_id=a.course_id AND k.employee_id=a.employee_id`;
 const progressFields = 'a.due_on AS "dueOn",a.completed_lessons AS "completedLessons",a.completed_at AS "completedAt"';
 
 function companyFor(claims, workspaces, values) {
@@ -61,9 +65,10 @@ async function detail(tx, claims, workspaces, values) {
   const own = claims.role === "employee";
   const scope = [claims.tenantId, entity.id, values.id];
   const course = await tx.get(`SELECT c.id,c.title,c.description,c.status,c.lessons,c.lesson_count AS "lessonCount"
-    ${own ? "," + progressFields : ""}
+    ${own ? "," + progressFields + "," + certificateFields : ""}
     FROM tickyone_course c
     ${own ? "JOIN tickyone_course_assignment a ON a.tenant_id=c.tenant_id AND a.entity_id=c.entity_id AND a.course_id=c.id AND a.employee_id=?" : ""}
+    ${own ? certificateJoin : ""}
     WHERE c.tenant_id=? AND c.entity_id=? AND c.id=? ${own ? "AND c.status<>'draft'" : ""}`,
   [...(own ? [entity.employee_id] : []), ...scope]);
   if (!course) throw new AppError(404, "Course unavailable.");
@@ -71,9 +76,9 @@ async function detail(tx, claims, workspaces, values) {
   if (own) return { course: record };
   const totals = await tx.get(`SELECT COUNT(*) AS assigned,COUNT(completed_at) AS completed FROM tickyone_course_assignment
     WHERE tenant_id=? AND entity_id=? AND course_id=?`, scope);
-  const roster = await tx.all(`SELECT a.employee_id AS "employeeId",a.employee_name AS "employeeName",${progressFields}
-    FROM tickyone_course_assignment a WHERE tenant_id=? AND entity_id=? AND course_id=?
-    ${values.after ? "AND employee_id>?" : ""} ORDER BY employee_id LIMIT ?`, [...scope, ...(values.after ? [values.after] : []), pageSize + 1]);
+  const roster = await tx.all(`SELECT a.employee_id AS "employeeId",a.employee_name AS "employeeName",${progressFields},${certificateFields}
+    FROM tickyone_course_assignment a ${certificateJoin} WHERE a.tenant_id=? AND a.entity_id=? AND a.course_id=?
+    ${values.after ? "AND a.employee_id>?" : ""} ORDER BY a.employee_id LIMIT ?`, [...scope, ...(values.after ? [values.after] : []), pageSize + 1]);
   const entries = roster.slice(0, pageSize).map((row) => ({ ...row }));
   return { course: record, totals: { ...totals }, entries, next: roster.length > pageSize ? entries.at(-1).employeeId : null };
 }
@@ -137,7 +142,7 @@ async function complete(tx, kind, claims, actor, workspaces, values) {
     throw new AppError(400, "Choose a lesson.");
   }
   const scope = [claims.tenantId, entity.id, values.id, entity.employee_id];
-  const current = await tx.get(`SELECT c.lesson_count AS "lessonCount",${progressFields} FROM tickyone_course_assignment a
+  const current = await tx.get(`SELECT c.lesson_count AS "lessonCount",c.title,a.employee_name AS "employeeName",${progressFields} FROM tickyone_course_assignment a
     JOIN tickyone_course c ON c.tenant_id=a.tenant_id AND c.entity_id=a.entity_id AND c.id=a.course_id AND c.status<>'draft'
     WHERE a.tenant_id=? AND a.entity_id=? AND a.course_id=? AND a.employee_id=?` + (kind === "pg" ? " FOR UPDATE OF a" : ""), scope);
   if (!current) throw new AppError(404, "Course unavailable.");
@@ -148,8 +153,9 @@ async function complete(tx, kind, claims, actor, workspaces, values) {
   const completedAt = lesson === current.lessonCount ? at : null;
   await tx.run(`UPDATE tickyone_course_assignment SET completed_lessons=?,completed_at=?
     WHERE tenant_id=? AND entity_id=? AND course_id=? AND employee_id=?`, [lesson, completedAt, ...scope]);
+  if (completedAt) await certificates.issue(tx, scope, { title: current.title, employeeName: current.employeeName, company: entity.name, at });
   await audit(tx, claims, entity.id, actor, completedAt ? "course-complete" : "course-lesson-complete", values.id, at);
   return { completedLessons: lesson, completedAt };
 }
 
-module.exports = { list, detail, change, complete };
+module.exports = { companyFor, list, detail, change, complete };

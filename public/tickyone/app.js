@@ -3074,7 +3074,12 @@ function render() {
       id: token ? user.entities.find((entity) => entity.name === name)?.id : name, name,
     }));
     TickyLearning.show({ view, el, box, btn, modal, select, role: user.role, entities, today,
-      sampleStaff: token ? [] : db.staff, request: token ? (body) => privateRequest(token, body) : null, save: token ? save : null });
+      sampleStaff: token ? [] : db.staff, request: token ? (body) => privateRequest(token, body) : null, save: token ? save : null,
+      printDocument: (document) => {
+        dialog.setAttribute("aria-label", "Print course certificate");
+        dialog.replaceChildren(document, box("actions", btn("Print or save as PDF", () => window.print()), btn("Close", () => dialog.close())));
+        dialog.showModal();
+      } });
   } else if (page === "Exam Studio") {
     const entities = companies().filter((name) => enabled("exams", name)).map((name) => ({
       id: token ? user.entities.find((entity) => entity.name === name)?.id : name, name,

@@ -12,7 +12,7 @@ const TickyWorkspace = (() => {
         "exam-invite", "exam-revoke", "exam-renew-code", "exam-grade", "exam-release", "exam-appeal-uphold", "exam-appeal-adjust",
         "exam-appeal-publish"], data: [], optional: true },
     { id: "learning", name: "Learning Hub", pages: ["Learning Hub"], employee: ["Learning Hub"],
-      actions: ["course-create", "course-edit", "course-publish", "course-archive", "course-assign"], data: [], optional: true },
+      actions: ["course-create", "course-edit", "course-publish", "course-archive", "course-assign", "course-certificate-revoke"], data: [], optional: true },
     { id: "attendance", name: "Attendance", pages: ["Attendance"], employee: ["Attendance"], actions: ["time"], data: ["time"] },
     { id: "leave", name: "Leave", pages: ["Leave"], employee: ["Leave"], actions: ["leave", "approve", "reject"], data: ["leave"] },
     { id: "payroll", name: "Payroll", pages: ["Payroll", "Payslips"], employee: ["Payslips"], actions: ["pay", "release"], data: ["pay"] },
