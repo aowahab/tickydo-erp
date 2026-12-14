@@ -26,7 +26,7 @@ const TickyNoticeAnswers = (() => {
     id, company, title, excerpt, ...(version === undefined ? {} : { version, entityId }),
   }));
   const excerpts = (sources) => ({ mode: "sources", sources: visible(sources) });
-  return { references, visible, excerpts };
+  return { references, visible, excerpts, tokens, normalize };
 })();
 
 if (typeof module !== "undefined") module.exports = TickyNoticeAnswers;

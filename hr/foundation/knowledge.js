@@ -4,7 +4,7 @@ const { randomUUID } = require("node:crypto");
 const { AppError } = require("../../lib/errors");
 const { advanceCompanyRevision } = require("./store");
 const { validId, safeLabel } = require("./policy");
-const { references } = require("../../public/tickyone/notice-answers");
+const { references, tokens, normalize } = require("../../public/tickyone/notice-answers");
 const { prepareAnswer } = require("./notice-assistant");
 const search = require("../../public/tickyone/search");
 
@@ -34,6 +34,8 @@ function text(value, max, label) {
 
 const audienceFilter = (role) => "d.audience IN (" + audiences[role].map(() => "?").join(",") + ")";
 const canDecide = (role, audience) => role === (audience === "hr" ? "hr" : "reviewer");
+const contains = (term) => "%" + escapePattern(term) + "%";
+const escapePattern = (value) => value.replace(/[!_%]/g, "!$&");
 
 async function list(tx, claims, workspaces, values) {
   const scope = scopeFor(claims, workspaces, values);
@@ -95,13 +97,17 @@ async function detail(tx, claims, workspaces, values) {
 async function ask(tx, claims, workspaces, values) {
   const scope = scopeFor(claims, workspaces, values);
   const question = text(values.question, 300, "a question");
-  const rows = await tx.all(`SELECT d.id,d.entity_id AS "entityId",e.name AS company,v.title,v.body,v.version,
-      v.provider_allowed AS "aiAllowed" FROM tickyone_policy_document d
+  const words = tokens(question);
+  if (!words.length) return { sources: [] };
+  const score = words.map(() => "(CASE WHEN v.search_title LIKE ? ESCAPE '!' THEN 3 WHEN v.search_body LIKE ? ESCAPE '!' THEN 1 ELSE 0 END)");
+  const rows = await tx.all(`WITH matches AS (
+    SELECT d.id,d.entity_id AS "entityId",e.name AS company,v.title,v.body,v.version,
+      v.provider_allowed AS "aiAllowed",${score.join(" + ")} AS score FROM tickyone_policy_document d
     JOIN tickyone_entity e ON e.tenant_id=d.tenant_id AND e.id=d.entity_id
-    JOIN tickyone_policy_version v ON v.tenant_id=d.tenant_id AND v.entity_id=d.entity_id AND v.document_id=d.id
-      AND v.status='published'
+    JOIN tickyone_policy_version v ON v.tenant_id=d.tenant_id AND v.entity_id=d.entity_id AND v.document_id=d.id AND v.status='published'
     WHERE d.tenant_id=? AND d.entity_id=? AND d.archived_at IS NULL AND ${audienceFilter(claims.role)}
-    ORDER BY v.decided_at DESC,d.id LIMIT 500`, [...scope, ...audiences[claims.role]]);
+  ) SELECT * FROM matches WHERE score>0 ORDER BY score DESC,title,id LIMIT 40`,
+  [...words.flatMap((word) => [contains(word), contains(word)]), ...scope, ...audiences[claims.role]]);
   const sources = references(rows, question);
   return prepareAnswer(tx, claims, question, sources, values.useProvider, {
     model: process.env.TICKYONE_KNOWLEDGE_AI_MODEL, tenant: process.env.TICKYONE_KNOWLEDGE_AI_TENANT, feature: "policies",
@@ -111,13 +117,25 @@ async function ask(tx, claims, workspaces, values) {
 async function searchPolicies(tx, claims, workspaces, query) {
   if (!Object.hasOwn(audiences, claims.role)) return [];
   const companies = new Map(workspaces.filter(({ modules }) => modules.includes("knowledge")).map(({ id, name }) => [id, name]));
-  if (!companies.size) return [];
-  const rows = await tx.all(`SELECT d.id,d.entity_id AS "entityId",d.category,v.title,v.body,v.version
+  if (!companies.size || !query.length) return [];
+  const phrase = query.join(" ");
+  const matches = query.map((word) => {
+    const byCompany = [...companies].filter(([, name]) => normalize(name).includes(word)).map(([id]) => id);
+    const inCompany = byCompany.length ? " OR d.entity_id IN (" + byCompany.map(() => "?").join(",") + ")" : "";
+    return { sql: "(v.search_title || ' ' || d.search_category || ' ' || v.search_body LIKE ? ESCAPE '!'" + inCompany + ")",
+      params: [contains(word), ...byCompany] };
+  });
+  const scoreTerms = query.map(() => "(CASE WHEN v.search_title LIKE ? ESCAPE '!' THEN 1 ELSE 0 END)");
+  const rows = await tx.all(`SELECT d.id,d.entity_id AS "entityId",d.category,v.title,v.body,v.version,
+    (CASE WHEN v.search_title=? THEN 8 ELSE 0 END) + (CASE WHEN v.search_title LIKE ? ESCAPE '!' THEN 4 ELSE 0 END)
+      + ${scoreTerms.join(" + ")} AS score
     FROM tickyone_policy_document d
     JOIN tickyone_policy_version v ON v.tenant_id=d.tenant_id AND v.entity_id=d.entity_id AND v.document_id=d.id AND v.status='published'
     WHERE d.tenant_id=? AND d.entity_id IN (${[...companies].map(() => "?").join(",")}) AND d.archived_at IS NULL
       AND ${audienceFilter(claims.role)}
-    ORDER BY v.decided_at DESC,d.id LIMIT 500`, [claims.tenantId, ...companies.keys(), ...audiences[claims.role]]);
+      AND ${matches.map(({ sql }) => sql).join(" AND ")}
+    ORDER BY score DESC,v.title,d.id LIMIT 80`, [phrase, escapePattern(phrase) + "%", ...query.map(contains),
+    claims.tenantId, ...companies.keys(), ...audiences[claims.role], ...matches.flatMap(({ params }) => params)]);
   return search.policies(rows.map((entry) => ({ ...entry, company: companies.get(entry.entityId) })), query);
 }
 
@@ -133,9 +151,10 @@ async function change(tx, claims, actor, entity, action, values) {
   if (create) {
     const { audience } = values;
     if (!audiences.hr.includes(audience)) throw new AppError(400, "Choose a document audience.");
+    const category = safeLabel(values.category);
     await tx.run(`INSERT INTO tickyone_policy_document
-      (tenant_id,entity_id,id,category,audience,created_by,created_at) VALUES (?,?,?,?,?,?,?)`,
-    [...scope, id, safeLabel(values.category), audience, claims.subjectId, at]);
+      (tenant_id,entity_id,id,category,audience,created_by,created_at,search_category) VALUES (?,?,?,?,?,?,?,?)`,
+    [...scope, id, category, audience, claims.subjectId, at, normalize(category)]);
   } else {
     const document = await tx.get(`SELECT d.audience,d.archived_at FROM tickyone_policy_document d
       WHERE d.tenant_id=? AND d.entity_id=? AND d.id=? AND ${audienceFilter(claims.role)}`, [...scope, id, ...audiences[claims.role]]);
@@ -144,7 +163,7 @@ async function change(tx, claims, actor, entity, action, values) {
     if (deciding) {
       if (!canDecide(claims.role, document.audience)) throw new AppError(403, "This policy requires a different review role.");
       if (!Number.isSafeInteger(values.version) || values.version < 1) throw new AppError(400, "Choose a submitted version.");
-      const pending = await tx.get(`SELECT proposed_by FROM tickyone_policy_version
+      const pending = await tx.get(`SELECT proposed_by,title,body FROM tickyone_policy_version
         WHERE tenant_id=? AND entity_id=? AND document_id=? AND version=? AND status='pending'`, [...scope, id, values.version]);
       if (!pending) throw new AppError(409, "This policy version is no longer awaiting review.");
       if (pending.proposed_by === claims.subjectId) throw new AppError(403, "A different person must review this version.");
@@ -158,9 +177,10 @@ async function change(tx, claims, actor, entity, action, values) {
       const note = publish && !values.note ? null : text(values.note, 600, "a review note");
       if (publish) await tx.run(`UPDATE tickyone_policy_version SET status='superseded'
         WHERE tenant_id=? AND entity_id=? AND document_id=? AND status='published'`, [...scope, id]);
-      await tx.run(`UPDATE tickyone_policy_version SET status=?,approved_by=?,decided_at=?,review_note=?,provider_allowed=?
+      await tx.run(`UPDATE tickyone_policy_version SET status=?,approved_by=?,decided_at=?,review_note=?,provider_allowed=?,search_title=?,search_body=?
         WHERE tenant_id=? AND entity_id=? AND document_id=? AND version=?`,
-      [publish ? "published" : "declined", claims.subjectId, at, note, Number(values.providerAllowed === true), ...scope, id, values.version]);
+      [publish ? "published" : "declined", claims.subjectId, at, note, Number(values.providerAllowed === true),
+        publish ? normalize(pending.title) : "", publish ? normalize(pending.body) : "", ...scope, id, values.version]);
     } else if (action === "policy-archive") {
       await tx.run("UPDATE tickyone_policy_document SET archived_at=? WHERE tenant_id=? AND entity_id=? AND id=?", [at, ...scope, id]);
     }

@@ -44,6 +44,7 @@ const MIGRATIONS = [
   { id: "038-exam-appeals", statements: require("./migrations/038-exam-appeals") },
   { id: "039-ai-operations", statements: require("./migrations/039-ai-operations") },
   { id: "040-interview-responses", statements: require("./migrations/040-interview-responses") },
+  { id: "041-policy-search", ...require("./migrations/041-policy-search") },
 ];
 let ready;
 
@@ -51,9 +52,10 @@ async function migrate(db) {
   await db.tx(async (tx) => {
     if (db.kind === "pg") await tx.get("SELECT pg_advisory_xact_lock(7218061)");
     await tx.run("CREATE TABLE IF NOT EXISTS tickyone_migration (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)");
-    for (const { id, statements } of MIGRATIONS) {
+    for (const { id, statements, backfill } of MIGRATIONS) {
       if (await tx.get("SELECT id FROM tickyone_migration WHERE id=?", [id])) continue;
       for (const sql of statements) await tx.run(sql);
+      if (backfill) await backfill(tx);
       await tx.run("INSERT INTO tickyone_migration (id,applied_at) VALUES (?,?)", [id, new Date().toISOString()]);
     }
   });

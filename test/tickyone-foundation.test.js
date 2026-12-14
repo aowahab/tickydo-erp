@@ -103,7 +103,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
       "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
-      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations", "040-interview-responses"]);
+      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations", "040-interview-responses", "041-policy-search"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -2190,6 +2190,28 @@ test("policy versions and cited answers enforce document audiences and provider 
   assert.deepEqual(new Set((await search("a", "guest safety")).map(({ id }) => id)), new Set([open, restricted]));
   assert.deepEqual(await search("b", "guest safety"), []);
   assert.deepEqual((await search("e", "অতিথি")).map(({ id }) => id), [bengali]);
+  await db.tx(async (tx) => {
+    await tx.run(`UPDATE tickyone_policy_version SET decided_at='2025-01-01T00:00:00.000Z' WHERE tenant_id=?`, [tenant]);
+    for (let offset = 0; offset < 520; offset += 100) {
+      const batch = Array.from({ length: Math.min(100, 520 - offset) }, (_, index) => "sample-new-" + (offset + index));
+      await tx.run(`INSERT INTO tickyone_policy_document (tenant_id,entity_id,id,category,audience,created_by,created_at,search_category)
+        VALUES ${batch.map(() => "(?,'shared',?,'Archive sample','members','operator','2025-05-01T00:00:00.000Z','archive sample')").join(",")}`,
+      batch.flatMap((id) => [tenant, id]));
+      await tx.run(`INSERT INTO tickyone_policy_version (tenant_id,entity_id,document_id,version,title,body,proposed_by,proposed_at,status,
+        decided_at,search_title,search_body)
+        VALUES ${batch.map(() => "(?,'shared',?,1,'Travel memo','Travel sample text','operator','2025-05-01T00:00:00.000Z','published','2025-05-02T00:00:00.000Z','travel memo','travel sample text')").join(",")}`,
+      batch.flatMap((id) => [tenant, id]));
+    }
+  });
+  assert.deepEqual((await search("e", "অতিথি")).map(({ id }) => id), [bengali]);
+  assert.deepEqual((await ask("e", "অতিথি")).body.sources.map(({ id }) => id), [bengali]);
+  assert.deepEqual((await search("e", "shared guest")).map(({ id }) => id), [open]);
+  assert.deepEqual(await search("e", "travel %"), []);
+  await db.tx(async (tx) => {
+    await tx.run("UPDATE tickyone_policy_version SET search_title='',search_body='' WHERE tenant_id=? AND document_id=?", [tenant, bengali]);
+    await require("../hr/foundation/migrations/041-policy-search").backfill(tx);
+  });
+  assert.deepEqual((await ask("e", "অতিথি")).body.sources.map(({ id }) => id), [bengali]);
 
   assert.equal((await change("a", "policy-revise", { id: open, title: "Guest safety handbook", body: "Guest safety requires a new fictional check-in procedure." })).status, 200);
   assert.equal((await reader("e", "policy-detail", { id: open })).body.content.version, 1);

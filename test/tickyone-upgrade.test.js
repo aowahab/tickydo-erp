@@ -28,6 +28,14 @@ async function oldFixture(file) {
       await tx.run("INSERT INTO tickyone_tenant (id,name) VALUES ('older','Older Fictional Group')");
       await tx.run("INSERT INTO tickyone_entity (tenant_id,id,name) VALUES ('older','company','Fictional company')");
       await tx.run("INSERT INTO tickyone_subject (tenant_id,id,name,enabled) VALUES ('older','operator','Original operator',1)");
+      for (const sql of require("../hr/foundation/migrations/034-policy-library")) await tx.run(sql);
+      await tx.run("INSERT INTO tickyone_migration (id,applied_at) VALUES ('034-policy-library','2026-01-01T00:00:00.000Z')");
+      await tx.run("INSERT INTO tickyone_module_selection (tenant_id,entity_id,modules) VALUES ('older','company',?)",
+        [JSON.stringify(["people", "knowledge"])]);
+      await tx.run(`INSERT INTO tickyone_policy_document (tenant_id,entity_id,id,category,audience,created_by,created_at)
+        VALUES ('older','company','legacy-policy','ＳＡＦＥＴＹ','members','operator','2026-01-01T00:00:00.000Z')`);
+      await tx.run(`INSERT INTO tickyone_policy_version (tenant_id,entity_id,document_id,version,title,body,proposed_by,proposed_at,status,decided_at)
+        VALUES ('older','company','legacy-policy',1,'ＧＵＥＳＴ Admission','অতিথি যাচাই','operator','2026-01-01T00:00:00.000Z','published','2026-01-02T00:00:00.000Z')`);
       await tx.run(`INSERT INTO tickyone_grant (tenant_id,subject_id,entity_id,role)
         VALUES ('older','operator','company','hr')`);
       const content = HR.empty();
@@ -86,12 +94,17 @@ test("upgrading an existing P1 SQLite database preserves its records, access, an
     assert.ok(migrations.some(({ id }) => id === "038-exam-appeals"));
     assert.ok(migrations.some(({ id }) => id === "039-ai-operations"));
     assert.ok(migrations.some(({ id }) => id === "040-interview-responses"));
+    assert.ok(migrations.some(({ id }) => id === "041-policy-search"));
     const queue = await db.get("SELECT kind,status,notice_id FROM tickyone_notification_outbox WHERE tenant_id='older'");
     assert.deepEqual({ ...queue }, { kind: "decision", status: "queued", notice_id: "pay:sample:Released" });
     const response = await handle({ method: "POST", headers: { authorization, "content-type": "application/json" }, body: {} });
     assert.equal(response.status, 200);
     assert.deepEqual(response.body.revision, { company: 7 });
     assert.deepEqual(response.body.data.staff.map(({ name, salary }) => [name, salary]), [["Original Fictional Staff", 10000]]);
+    const search = await handle({ method: "POST", headers: { authorization, "content-type": "application/json" },
+      body: { action: "search-workspace", values: { query: "safety guest অতিথি" } } });
+    assert.equal(search.status, 200);
+    assert.deepEqual(search.body.results.map(({ id }) => id), ["legacy-policy"]);
     assert.equal(response.body.workspace.apps.some(({ id }) =>
       ["notices", "rooms", "links", "directory", "lunch", "seats", "helpdesk", "visitors", "assets", "transport"].includes(id)), false);
   } finally {
