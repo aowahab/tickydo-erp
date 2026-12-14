@@ -37,3 +37,4 @@
 - [Workplace PostgreSQL load rehearsal](docs/p2/workplace-load.md)
 - [Source-grounded notice assistant](docs/p3/notice-assistant.md)
 - [Question moderation, timed exams, and result release](docs/p3/exam-studio.md)
+- [Versioned policy library and cited answers](docs/p3/policy-library.md)

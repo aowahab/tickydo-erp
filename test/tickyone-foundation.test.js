@@ -11,6 +11,7 @@ const { provision } = require("../hr/foundation/provision");
 const { queueEscalations, simulate, runCycle, recentRuns } = require("../hr/foundation/notifications");
 const { auditCsv, lunchCsv, seatReportCsv } = require("../public/tickyone/workspace");
 const noticeAssistant = require("../hr/foundation/notice-assistant");
+const knowledge = require("../hr/foundation/knowledge");
 const { captureRosters } = require("../hr/foundation/lunch");
 
 const key = (character) => "Bearer " + character.repeat(64);
@@ -102,7 +103,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
       "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
-      "032-exam-bank", "033-exam-attempts"]);
+      "032-exam-bank", "033-exam-attempts", "034-policy-library"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -2066,4 +2067,103 @@ test("exam papers use moderated questions and isolate timed candidate attempts a
   assert.equal(released.questions, undefined);
   assert.equal((await change("a", "exam-revoke", { id: roster[1].id })).status, 200);
   assert.equal((await candidate(replacement.body.invitationCode)).status, 403);
+});
+
+test("policy versions and cited answers enforce document audiences and provider consent", async (t) => {
+  const tenant = "policy-alpha";
+  const company = "Shared Company";
+  const modules = ["people", "knowledge", "audit"];
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]], subjects: [
+    ...alpha.subjects, subject("second", "Sample second HR reviewer", grants("hr", "shared")),
+  ] };
+  const db = await database();
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("policy-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("d"))]: claims(tenant, "operator", "reviewer"),
+    [digest(key("e"))]: claims(tenant, "self", "employee"),
+    [digest(key("f"))]: claims(tenant, "second", "hr"),
+  });
+  await provision(db, { tenants: [group, { ...beta, id: "policy-beta", entities: [{ ...beta.entities[0], modules }] }] });
+  const reader = (account, type, values = {}) => request(account, { action: type, values: { entityId: "shared", ...values } });
+  let revision = (await request("a")).body.revision;
+  const hired = await action("a", revision, "staff", employee(company, "Sample policy reader"));
+  const person = hired.body.data.staff[0];
+  revision = hired.body.revision;
+  await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+    subject("self", "Sample policy reader", [{ role: "employee", entityId: "shared", employeeId: person.id }]),
+  ] }] });
+  const change = async (account, type, values) => {
+    const result = await action(account, revision, type, { company, ...values });
+    if (result.status === 200) revision = result.body.revision;
+    return result;
+  };
+  const create = (title, body, audience) => change("a", "policy-create", { title, body, audience, category: "Sample policies" });
+  assert.equal((await create("Guest safety handbook", "Guest safety requires a visitor badge.", "members")).status, 200);
+  assert.equal((await create("Guest safety HR review", "Guest safety internal sample memo.", "hr")).status, 200);
+  assert.equal((await create("অফিসে অতিথি প্রবেশ", "অতিথি এলে রিসেপশনে তথ্য দিন।", "members")).status, 200);
+  const policies = (await reader("a", "policy-list")).body.entries;
+  const open = policies.find(({ audience, title }) => audience === "members" && title.startsWith("Guest")).id;
+  const restricted = policies.find(({ audience }) => audience === "hr").id;
+  const bengali = policies.find(({ title }) => title.startsWith("অফিসে")).id;
+  assert.deepEqual((await reader("e", "policy-list")).body.entries, []);
+  assert.equal((await reader("c", "policy-detail", { id: restricted })).status, 404);
+  assert.equal((await reader("e", "policy-detail", { id: open })).status, 404);
+  assert.equal((await reader("b", "policy-detail", { id: open })).status, 404);
+  assert.equal((await reader("a", "policy-list", { entityId: "retail" })).status, 403);
+  const publish = (account, id, version = 1, providerAllowed = false) => change(account, "policy-publish", { id, version, providerAllowed });
+  assert.equal((await publish("d", open)).status, 403);
+  assert.equal((await publish("a", open)).status, 403);
+  assert.equal((await publish("c", open, 1, true)).status, 200);
+  assert.equal((await publish("c", bengali)).status, 200);
+  assert.equal((await publish("a", restricted)).status, 403);
+  assert.equal((await publish("f", restricted, 1, true)).status, 403);
+  assert.equal((await publish("f", restricted)).status, 200);
+
+  const ask = (account, question) => reader(account, "policy-ask", { question });
+  assert.deepEqual((await reader("e", "policy-list", { query: "Guest safety" })).body.entries.map(({ id }) => id), [open]);
+  assert.deepEqual((await ask("e", "অতিথি")).body.sources.map(({ id, version }) => [id, version]), [[bengali, 1]]);
+  const HR = (await ask("a", "guest safety")).body.sources;
+  assert.deepEqual(new Set(HR.map(({ id }) => id)), new Set([open, restricted]));
+  assert.deepEqual((await ask("c", "guest safety")).body.sources.map(({ id }) => id), [open]);
+  assert.deepEqual((await ask("b", "guest safety")).body.sources, []);
+
+  assert.equal((await change("a", "policy-revise", { id: open, title: "Guest safety handbook", body: "Guest safety requires a new fictional check-in procedure." })).status, 200);
+  assert.equal((await reader("e", "policy-detail", { id: open })).body.content.version, 1);
+  assert.equal((await reader("e", "policy-detail", { id: open, version: 2 })).status, 404);
+  assert.equal((await publish("c", open, 2, true)).status, 200);
+  assert.equal((await reader("e", "policy-detail", { id: open, version: 1 })).status, 404);
+  assert.deepEqual((await reader("a", "policy-detail", { id: open })).body.history.map(({ status }) => status), ["published", "superseded"]);
+  assert.equal((await ask("e", "guest safety")).body.sources[0].version, 2);
+
+  const variables = ["OPENAI_API_KEY", "TICKYONE_KNOWLEDGE_AI_MODEL", "TICKYONE_KNOWLEDGE_AI_TENANT"];
+  const prior = Object.fromEntries(variables.map((name) => [name, process.env[name]]));
+  t.after(() => { for (const name of variables) {
+    if (prior[name] === undefined) delete process.env[name];
+    else process.env[name] = prior[name];
+  } });
+  process.env.OPENAI_API_KEY = "synthetic-mock-key";
+  process.env.TICKYONE_KNOWLEDGE_AI_MODEL = "synthetic-mock-model";
+  process.env.TICKYONE_KNOWLEDGE_AI_TENANT = tenant;
+  const workspaces = [{ id: "shared", name: company, modules: ["knowledge"] }];
+  const actor = claims(tenant, "operator", "hr");
+  const prepare = (useProvider) => db.tx((tx) => knowledge.ask(tx, actor, workspaces, { entityId: "shared", question: "guest safety", useProvider }));
+  assert.equal((await prepare(false)).provider, undefined);
+  const prepared = await prepare(true);
+  const result = await noticeAssistant.answer(prepared, async (url, options) => {
+    assert.equal(url, "https://api.openai.com/v1/responses");
+    const payload = JSON.parse(options.body);
+    const sources = JSON.parse(payload.input[1].content).sources;
+    assert.equal(payload.store, false);
+    assert.deepEqual(sources.map(({ excerpt }) => excerpt), ["Guest safety requires a new fictional check-in procedure."]);
+    return { ok: true, json: async () => ({ status: "completed", output: [{ type: "message", content: [
+      { type: "output_text", text: JSON.stringify({ answer: "Check in the guest.", sourceIds: ["S1"] }) },
+    ] }] }) };
+  });
+  assert.deepEqual([result.mode, result.sources[0].id, result.sources[0].version], ["model", open, 2]);
+  assert.equal((await change("a", "policy-archive", { id: open })).status, 200);
+  assert.equal((await reader("e", "policy-detail", { id: open })).status, 404);
+  assert.deepEqual((await ask("e", "guest safety")).body.sources, []);
+  assert.equal((await prepare(true)).provider, undefined);
 });

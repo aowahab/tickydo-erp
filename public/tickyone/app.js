@@ -2503,7 +2503,7 @@ function render() {
   const companiesInView = company ? [company] : allCompanies;
   const apps = (workspace?.apps || TickyWorkspace.catalogue(user.role, demoSettings ? TickyWorkspace.ids : TickyWorkspace.defaultIds))
     .filter(({ id }) => !scopedApps || companiesInView.some((name) => enabled(id, name)));
-  const workplaceIds = ["notices", "rooms", "links", "directory", "lunch", "seats", "helpdesk", "visitors", "assets", "transport"];
+  const workplaceIds = ["notices", "knowledge", "rooms", "links", "directory", "lunch", "seats", "helpdesk", "visitors", "assets", "transport"];
   const workplaceApps = apps.filter(({ id }) => workplaceIds.includes(id));
   const hrApps = apps.filter(({ id }) => !workplaceIds.includes(id));
   const showWorkplaceOverview = (demoSettings || user.role === "hr") && workplaceApps.some(({ id }) => Object.hasOwn(TickyWorkspace.overviewApps, id));
@@ -2539,6 +2539,7 @@ function render() {
   if (page !== "Lunch") lunchClaimFilters = null;
   if (page !== "Lunch") lunchHistoryFilters = null;
   if (page !== "Exam Studio") TickyExamStudio.clear();
+  if (page !== "Policy Library") TickyKnowledge.clear();
   const nav = $("nav");
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {
@@ -2988,6 +2989,12 @@ function render() {
     tools.prepend(input);
     update();
     view.append(results);
+  } else if (page === "Policy Library") {
+    const entities = companies().filter((name) => enabled("knowledge", name)).map((name) => ({
+      id: token ? user.entities.find((entity) => entity.name === name)?.id : name, name,
+    }));
+    TickyKnowledge.show({ view, el, box, btn, modal, select, role: user.role, entities,
+      request: token ? (body) => privateRequest(token, body) : null, save: token ? save : null });
   } else if (page === "Exam Studio") {
     const entities = companies().filter((name) => enabled("exams", name)).map((name) => ({
       id: token ? user.entities.find((entity) => entity.name === name)?.id : name, name,

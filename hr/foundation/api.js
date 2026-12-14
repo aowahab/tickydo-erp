@@ -31,6 +31,7 @@ const workplaceInbox = require("./workplace-inbox");
 const workplaceOverview = require("./workplace-overview");
 const examBank = require("./exam-bank");
 const examAttempts = require("./exam-attempts");
+const knowledge = require("./knowledge");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -339,6 +340,10 @@ async function write(tx, kind, claims, context, body) {
     await examBank.change(tx, claims, context.actor.name, entity, body.action, body.values);
     return;
   }
+  if (workspaceApps.moduleFor(body.action) === "knowledge") {
+    await knowledge.change(tx, claims, context.actor.name, entity, body.action, body.values);
+    return;
+  }
   if (workspaceApps.moduleFor(body.action) === "notices") {
     await notices.change(tx, claims, context.actor.name, entity, body.action, body.values);
     return;
@@ -463,12 +468,15 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "exam-paper-list") return examBank.scheduleList(tx, claims, context.workspaces, body.values);
       if (body.action === "exam-roster") return examAttempts.roster(tx, claims, context.workspaces, body.values);
       if (body.action === "exam-review") return examAttempts.reviewDetail(tx, db.kind, claims, context.workspaces, body.values);
+      if (body.action === "policy-list") return knowledge.list(tx, claims, context.workspaces, body.values);
+      if (body.action === "policy-detail") return knowledge.detail(tx, claims, context.workspaces, body.values);
+      if (body.action === "policy-ask") return knowledge.ask(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       const change = body.action ? await write(tx, db.kind, claims, context, body) : undefined;
       const workspace = await read(tx, claims, context);
       return change ? { ...workspace, ...change } : workspace;
     });
-    return response(200, body.action === "ask-notices" ? await noticeAssistant.answer(result) : result);
+    return response(200, ["ask-notices", "policy-ask"].includes(body.action) ? await noticeAssistant.answer(result) : result);
   } catch (error) {
     if (error instanceof AppError) return response(error.status, { error: error.message });
     return response(503, { error: "Tenant HR storage unavailable." });

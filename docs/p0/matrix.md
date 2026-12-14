@@ -20,7 +20,7 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 |A12 GRC|P5|In progress|E04|H, U|Verify audit evidence integrity, risk ownership and corrective action closure|
 |A13 Welfare|P6|Planned|A01, E04|—|Restrict medical records and verify claim approvals|
 |A14 Learning and exam|P3–5|In progress|A01, B07|H, U, [Exam Studio](../p3/exam-studio.md)|Verify appeals, rubric calibration, candidate workload and course completion|
-|A15 Knowledge|P3|In progress|E03–05|[Notice assistant](../p3/notice-assistant.md)|Check broader document version access and citation freshness|
+|A15 Knowledge|P3|In progress|E03–05|[Policy Library and cited answers](../p3/policy-library.md)|Verify attachments, connector permissions, retention and representative indexing|
 |A16 Board|P5|Planned|A15, E04|—|Restrict board packs and record authorised resolutions|
 |A17 ESG|P6|Planned|E05|—|Reconcile emissions factors and compliance evidence|
 |A18 Innovation|P6|Planned|A07, A15|—|Track research approvals and product revisions through launch|
@@ -31,7 +31,7 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 |B04 Flow|P4|Planned|E03|—|Simulate thresholds and rollback published workflow versions|
 |B05 Apps|P7|Planned|B04, E04|—|Isolate draft apps and validate publishing rights|
 |B06 Analytics|P7|In progress|E05|U, F|Reconcile scoped KPIs, scheduled reports and scenario assumptions|
-|B07 AI controls|P3|In progress|E04|[Notice assistant](../p3/notice-assistant.md)|Verify provider retention and evaluation, redaction, independent approval and logs|
+|B07 AI controls|P3|In progress|E04|[Notice assistant](../p3/notice-assistant.md), [Policy Library provider consent](../p3/policy-library.md)|Verify provider retention and evaluation, broader redaction, and provider operation logs|
 |C01 Portals|P1–8|In progress|E02–04|H, T, [Tenant organization](../p1/tenant-organization.md), [Member access](../p1/member-access.md)|Verify enterprise and external identities and privileged support controls|
 |C02 Workspace|P1–2|In progress|A03, E03|U, H|Verify personal inbox, app launcher and authorised group summary|
 |C03 Search and UX|P2–4|In progress|A15, E04|U, [Workspace search](../p1/workspace-search.md)|Check bilingual navigation, full keyboard and assistive-technology access, indexed search and offline conflicts|

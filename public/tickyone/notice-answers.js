@@ -16,12 +16,15 @@ const TickyNoticeAnswers = (() => {
       const start = offset.length ? Math.max(0, Math.min(...offset) - 120) : 0;
       const excerpt = (start ? "…" : "") + row.body.slice(start, start + 700).trim() +
         (row.body.length > start + 700 ? "…" : "");
-      matches.push({ id: row.id, company: row.company, title: row.title, excerpt, aiAllowed: Boolean(row.aiAllowed), score });
+      matches.push({ id: row.id, company: row.company, title: row.title, excerpt, aiAllowed: Boolean(row.aiAllowed), score,
+        ...(row.version === undefined ? {} : { version: row.version, entityId: row.entityId }) });
     }
     return matches.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title)).slice(0, 3);
   }
 
-  const visible = (sources) => sources.map(({ id, company, title, excerpt }) => ({ id, company, title, excerpt }));
+  const visible = (sources) => sources.map(({ id, company, title, excerpt, version, entityId }) => ({
+    id, company, title, excerpt, ...(version === undefined ? {} : { version, entityId }),
+  }));
   const excerpts = (sources) => ({ mode: "sources", sources: visible(sources) });
   return { references, visible, excerpts };
 })();

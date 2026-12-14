@@ -16,10 +16,15 @@ async function prepare(tx, claims, workspaces, values) {
       AND status='published' AND (ends_on IS NULL OR ends_on>=?) ORDER BY published_at DESC,id LIMIT 500`,
   [claims.tenantId, ...companies.keys(), day]);
   const sources = references(rows.map((row) => ({ ...row, company: companies.get(row.entity_id) })), question);
-  const model = process.env.TICKYONE_NOTICE_AI_MODEL;
+  return prepareAnswer(tx, claims, question, sources, values.useProvider, {
+    model: process.env.TICKYONE_NOTICE_AI_MODEL, tenant: process.env.TICKYONE_NOTICE_AI_TENANT,
+  });
+}
+
+async function prepareAnswer(tx, claims, question, sources, useProvider, { model, tenant }) {
   const key = process.env.OPENAI_API_KEY;
   const approved = sources.filter(({ aiAllowed }) => aiAllowed);
-  const permitted = values.useProvider === true && claims.tenantId === process.env.TICKYONE_NOTICE_AI_TENANT && model && key && approved.length;
+  const permitted = useProvider === true && claims.tenantId === tenant && model && key && approved.length;
   if (!permitted) return { sources };
 
   const utcDay = new Date().toISOString().slice(0, 10);
@@ -65,4 +70,4 @@ async function answer(prepared, fetcher = fetch) {
   }
 }
 
-module.exports = { prepare, answer };
+module.exports = { prepare, prepareAnswer, answer };

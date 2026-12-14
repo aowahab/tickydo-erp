@@ -14,6 +14,8 @@ const TickyWorkspace = (() => {
     { id: "audit", name: "Audit", pages: ["Audit"], employee: [], actions: [], data: ["events"] },
     { id: "notices", name: "Notices", pages: ["Notices"], employee: ["Notices"],
       actions: ["notice-create", "notice-edit", "notice-publish", "notice-archive"], data: [], optional: true },
+    { id: "knowledge", name: "Policy Library", pages: ["Policy Library"], employee: ["Policy Library"],
+      actions: ["policy-create", "policy-revise", "policy-publish", "policy-decline", "policy-archive"], data: [], optional: true },
     { id: "rooms", name: "Meeting rooms", pages: ["Meeting rooms"], employee: ["Meeting rooms"],
       actions: ["room-create", "room-book", "room-cancel"], data: [], optional: true },
     { id: "links", name: "Connected apps", pages: ["Connected apps"], employee: ["Connected apps"], actions: [], data: [], optional: true },

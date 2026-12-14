@@ -37,6 +37,7 @@ const MIGRATIONS = [
   { id: "031-lunch-corrections", statements: require("./migrations/031-lunch-corrections") },
   { id: "032-exam-bank", statements: require("./migrations/032-exam-bank") },
   { id: "033-exam-attempts", statements: require("./migrations/033-exam-attempts") },
+  { id: "034-policy-library", statements: require("./migrations/034-policy-library") },
 ];
 let ready;
 
