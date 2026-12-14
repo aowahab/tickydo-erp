@@ -100,7 +100,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
-      "026-helpdesk-ownership", "027-visitors", "028-assets"]);
+      "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -1729,4 +1729,93 @@ test("assets enforce company allocation, employee receipt, and maintenance befor
   const companyHistory = (await history("a", asset.id)).body.entries;
   assert.deepEqual(companyHistory.map(({ employee }) => employee.code), ["ASSET-" + other.toUpperCase(), "ASSET-" + holder.toUpperCase()]);
   assert.equal((await request("a")).body.data.events.filter(({ record }) => record === asset.id).length, 7);
+});
+
+test("transport enforces trip capacity, passenger privacy, and departure cutoffs", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-14T03:00:00.000Z") });
+  const tenant = "transport-alpha";
+  const company = "Shared Company";
+  const modules = ["people", "audit", "transport"];
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]] };
+  const db = await database();
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("transport-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("e"))]: claims(tenant, "self", "employee"),
+    [digest(key("f"))]: claims(tenant, "peer", "employee"),
+  });
+  await provision(db, { tenants: [group, { ...beta, id: "transport-beta", entities: [{ ...beta.entities[0], modules }] }] });
+  const list = (account, values = {}) => request(account, { action: "list-trips", values: { entityId: "shared", ...values } });
+  const passengers = (account, id) => request(account, { action: "transport-passengers", values: { entityId: "shared", id } });
+  assert.equal((await list("a", { entityId: "retail" })).status, 403);
+  assert.equal((await list("c")).status, 403);
+  const day = "2026-12-14";
+  const template = { company, siteId: "hq", day, departure: "10:00", route: "Fictional shuttle", pickup: "Sample reception", capacity: 1 };
+  let revision = (await request("a")).body.revision;
+  const schedule = (values = {}) => action("a", revision, "trip-schedule", { ...template, ...values });
+  assert.equal((await schedule({ capacity: 0 })).status, 400);
+  assert.equal((await schedule({ departure: "09:00" })).status, 400);
+  assert.equal((await schedule({ day: "2026-12-32" })).status, 400);
+  assert.equal((await schedule({ siteId: "elsewhere" })).status, 404);
+  const trip = await schedule();
+  assert.equal(trip.status, 200);
+  revision = trip.body.revision;
+  assert.equal((await schedule()).status, 409);
+  const secondTrip = await schedule({ departure: "11:00", capacity: 2 });
+  assert.equal(secondTrip.status, 200);
+  revision = secondTrip.body.revision;
+  const [first, second] = (await list("a")).body.entries;
+  assert.deepEqual([first.route, first.pickup, first.site, first.reserved], [template.route, template.pickup, "Head Office", 0]);
+  assert.deepEqual((await list("b")).body.entries, []);
+  assert.equal((await passengers("b", first.id)).status, 404);
+
+  for (const [account, subjectId] of [["e", "self"], ["f", "peer"]]) {
+    const hired = await action("a", revision, "staff", { ...employee(company, subjectId), code: "TRIP-" + account });
+    assert.equal(hired.status, 200);
+    const person = hired.body.data.staff.find(({ name }) => name === subjectId);
+    await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+      subject(subjectId, "Sample shuttle user " + account, [{ role: "employee", entityId: "shared", employeeId: person.id }]),
+    ] }] });
+    assert.equal((await action(account, hired.body.revision, "trip-reserve", { company, id: first.id })).status, 403);
+    const ready = await action("a", hired.body.revision, "activate", { company, id: person.id, documents: "Sample" });
+    assert.equal(ready.status, 200);
+    revision = ready.body.revision;
+  }
+
+  const change = (account, action, id = first.id, connection) => request(account, {
+    action, revision, values: { company, id },
+  }, connection);
+  const competing = await Promise.all([change("e", "trip-reserve"), change("f", "trip-reserve", first.id, secondClient(db, t))]);
+  assert.deepEqual(competing.map(({ status }) => status).sort(), [200, 409]);
+  const [holder, other] = competing[0].status === 200 ? ["e", "f"] : ["f", "e"];
+  revision = competing.find(({ status }) => status === 200).body.revision;
+  const [otherTrip] = (await list(other)).body.entries;
+  assert.equal(otherTrip.canReserve, false);
+  assert.equal(otherTrip.reserved, 1);
+  assert.equal(otherTrip.mine, false);
+  assert.ok(!Object.hasOwn(otherTrip, "passengers"));
+  const [myTrip] = (await list(holder)).body.entries;
+  assert.equal(myTrip.canRelease, true);
+  assert.equal((await passengers(holder, first.id)).status, 403);
+  assert.deepEqual((await passengers("a", first.id)).body.entries.map(({ code }) => code), ["TRIP-" + holder.toUpperCase()]);
+  assert.equal((await change(other, "trip-release")).status, 404);
+  assert.equal((await change(holder, "trip-cancel")).status, 403);
+  assert.equal((await change(other, "trip-reserve")).status, 409);
+  const released = await change(holder, "trip-release");
+  revision = released.body.revision;
+  assert.equal((await list(other)).body.entries[0].canReserve, true);
+  const reserved = await change(other, "trip-reserve", second.id);
+  revision = reserved.body.revision;
+  assert.equal((await change(other, "trip-reserve", second.id)).status, 409);
+  const cancelled = await change("a", "trip-cancel", second.id);
+  assert.equal(cancelled.status, 200);
+  revision = cancelled.body.revision;
+  const cancelledTrip = (await list(other)).body.entries[1];
+  assert.ok(cancelledTrip.cancelledAt);
+  assert.equal(cancelledTrip.canRelease, false);
+  assert.equal((await change(holder, "trip-reserve", second.id)).status, 409);
+  assert.equal((await passengers("a", second.id)).body.entries.length, 1);
+  t.mock.timers.setTime(Date.parse("2026-12-14T04:00:00.000Z"));
+  assert.equal((await change(holder, "trip-reserve")).status, 409);
 });

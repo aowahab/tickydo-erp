@@ -25,6 +25,8 @@ const TickyWorkspace = (() => {
     { id: "assets", name: "Assets", pages: ["Assets"], employee: ["Assets"],
       actions: ["asset-register", "asset-allocate", "asset-acknowledge", "asset-request-return", "asset-return", "asset-ready", "asset-retire"],
       data: [], optional: true },
+    { id: "transport", name: "Transport", pages: ["Transport"], employee: ["Transport"],
+      actions: ["trip-schedule", "trip-reserve", "trip-release", "trip-cancel"], data: [], optional: true },
   ];
   const ids = APPS.map(({ id }) => id);
   const defaultIds = APPS.filter(({ optional }) => !optional).map(({ id }) => id);
@@ -107,7 +109,7 @@ const TickyWorkspace = (() => {
   function catalogue(role, enabled) {
     return APPS.filter(({ id }) => enabled.includes(id)).flatMap(({ id, name, pages, employee }) => {
       if (id === "lunch" && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
-      if (["helpdesk", "visitors", "assets"].includes(id) && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
+      if (["helpdesk", "visitors", "assets", "transport"].includes(id) && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
       const accessible = role === "employee" ? employee : pages;
       return accessible.length ? [{ id, name, pages: accessible }] : [];
     });

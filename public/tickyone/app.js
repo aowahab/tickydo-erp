@@ -176,6 +176,13 @@ const demoAssets = [
     }] },
 ];
 let assetFilters = null;
+const sampleDeparture = TickyRoomTime.localInput(Date.now() + 3600000);
+const demoTrips = [{
+  id: "sample-route", company: "Delta Foods", site: "Gazipur", route: "Gazipur staff shuttle",
+  pickup: "Main reception", day: sampleDeparture.slice(0, 10), departure: sampleDeparture.slice(11),
+  capacity: 3, passengers: [{ code: "SAMPLE-01", name: "Sample passenger" }],
+}];
+let tripFilters = null;
 
 const demoConnectedApps = [{
   id: "sample-office", company: "Delta Foods", name: "Microsoft 365 portal", provider: "microsoft",
@@ -1519,6 +1526,139 @@ function workplaceDirectory() {
   load(0, "");
 }
 
+function transportBoard() {
+  const operator = ["hr", "demo"].includes(user.role);
+  const entities = companies().filter((name) => enabled("transport", name)).map((name) => ({
+    id: token ? user.entities.find((entity) => entity.name === name).id : name, name,
+  }));
+  const chosen = entities.find(({ id }) => id === tripFilters?.entityId) || entities[0];
+  const results = el("div");
+  view.append(results);
+  if (!chosen) {
+    results.append(el("p", "Transport is unavailable for this company."));
+    return;
+  }
+  const initial = tripFilters?.entityId === chosen.id ? tripFilters : { entityId: chosen.id, day: token ? today : sampleDeparture.slice(0, 10) };
+  const form = el("form");
+  form.className = "audit-filters";
+  const entity = select(entities.map(({ id, name }) => [id, name]), chosen.id);
+  const date = el("input");
+  date.type = "date";
+  date.value = initial.day;
+  date.required = true;
+  const site = select([["", "All sites"]]);
+  form.append(el("label", "Transport company", entity), el("label", "Trip date (Dhaka)", date), el("label", "Transport site", site),
+    el("button", "Find trips"));
+  results.before(form);
+  let generation = 0;
+
+  function sandbox(entry, values) {
+    const sites = sandboxSites(entry.name);
+    const location = sites.find(({ id }) => id === values.siteId);
+    return { sites, today, next: null, entries: demoTrips.filter(({ company, day, site }) =>
+      company === entry.name && day === values.day && (!location || site === location.name)).map((trip) => {
+      const open = !trip.cancelledAt && TickyRoomTime.parseLocal(trip.day + "T" + trip.departure) > Date.now();
+      const mine = trip.passengers.some(({ mine }) => mine);
+      return { ...trip, mine, reserved: trip.passengers.length, canReserve: open && !mine && trip.passengers.length < trip.capacity,
+        canRelease: open && mine, canCancel: open };
+    }).sort((a, b) => a.departure.localeCompare(b.departure)) };
+  }
+
+  function change(action, values) {
+    if (token) return save(action, values);
+    if (action === "trip-schedule") {
+      const site = sandboxSites(values.company).find(({ id }) => id === values.siteId);
+      if (!site || !values.route.trim() || !values.pickup.trim() || !Number.isInteger(values.capacity) || values.capacity < 1 ||
+          values.capacity > 200 || (TickyRoomTime.parseLocal(values.day + "T" + values.departure) ?? 0) <= Date.now()) {
+        throw Error("Enter a route, pickup, future departure and capacity from 1 to 200.");
+      }
+      if (demoTrips.some((trip) => trip.company === values.company && trip.site === site.name && trip.day === values.day &&
+          trip.departure === values.departure && trip.route === values.route.trim() && !trip.cancelledAt)) {
+        throw Error("This trip already exists.");
+      }
+      demoTrips.push({ ...values, id: crypto.randomUUID(), route: values.route.trim(), pickup: values.pickup.trim(), site: site.name, passengers: [] });
+    } else {
+      const trip = demoTrips.find(({ id, company }) => id === values.id && company === values.company);
+      if (!trip || trip.cancelledAt || TickyRoomTime.parseLocal(trip.day + "T" + trip.departure) <= Date.now()) {
+        throw Error("This trip is closed for changes.");
+      }
+      if (action === "trip-reserve") {
+        if (trip.passengers.length >= trip.capacity || trip.passengers.some(({ mine }) => mine)) throw Error("This seat is unavailable.");
+        trip.passengers.push({ code: "SAMPLE-DEMO", name: "Demo employee", mine: true });
+      } else if (action === "trip-release") trip.passengers = trip.passengers.filter(({ mine }) => !mine);
+      else trip.cancelledAt = new Date().toISOString();
+    }
+  }
+
+  async function passengers(entry, trip) {
+    const batch = ++generation;
+    results.replaceChildren(el("p", "Loading passengers…"));
+    try {
+      const data = token ? await privateRequest(token, { action: "transport-passengers", values: { entityId: entry.id, id: trip.id } })
+        : { trip, entries: demoTrips.find(({ id }) => id === trip.id).passengers };
+      if (!results.isConnected || batch !== generation) return;
+      results.replaceChildren(el("article", box("line", el("h2", data.trip.route), btn("Back to trips", () => load())),
+        el("p", data.trip.day + " · " + data.trip.departure + " Dhaka" + (data.trip.cancelledAt ? " · Cancelled" : "")),
+        data.entries.length ? table("Passengers", ["Employee code", "Employee"], data.entries.map(({ code, name }) => [code, name]))
+          : el("p", "No passenger reservations.")));
+    } catch (error) {
+      if (results.isConnected && batch === generation) results.replaceChildren(el("p", error.message), btn("Back to trips", () => load()));
+    }
+  }
+
+  function card(entry, trip) {
+    const button = (action, label) => btn(label, () => modal(label, [],
+      () => change(action, { company: entry.name, id: trip.id }),
+      trip.route + " · " + trip.departure + " Dhaka" + (action === "trip-cancel" ? " · " + trip.reserved + " affected reservations" : "")));
+    const state = trip.cancelledAt ? "Cancelled" : trip.mine ? "Your reservation" : trip.reserved === trip.capacity ? "Full" : "";
+    return box("room-card", box("line", el("h3", trip.route), state ? el("strong", state) : null),
+      el("p", [trip.departure + " Dhaka", trip.site, "Pickup " + trip.pickup].join(" · ")),
+      el("p", trip.cancelledAt ? trip.reserved + " reservations before cancellation" : trip.reserved + " of " + trip.capacity + " seats reserved"),
+      box("actions", trip.canReserve ? button("trip-reserve", "Reserve seat") : null,
+        trip.canRelease ? button("trip-release", "Release seat") : null,
+        operator ? btn("Passenger list", () => passengers(entry, trip)) : null,
+        trip.canCancel ? button("trip-cancel", "Cancel trip") : null));
+  }
+
+  async function load(cursor, values = { day: date.value, siteId: site.value || undefined }) {
+    const batch = ++generation;
+    const entry = entities.find(({ id }) => id === entity.value);
+    const filters = { entityId: entry.id, ...values };
+    tripFilters = filters;
+    results.replaceChildren(el("p", "Loading trips…"));
+    try {
+      const data = token ? await privateRequest(token, { action: "list-trips", values: { ...filters, cursor } }) : sandbox(entry, filters);
+      if (!results.isConnected || batch !== generation) return;
+      site.replaceChildren(new Option("All sites", ""), ...data.sites.map(({ name, id }) => new Option(name, id)));
+      site.value = filters.siteId || "";
+      const schedule = operator && data.sites.length ? btn("Schedule trip", () => {
+        const nextHour = TickyRoomTime.localInput(Date.now() + 3600000);
+        modal("Schedule trip", [
+          ["route", "Route"], ["pickup", "Pickup point"], ["siteId", "Site", data.sites.map(({ id, name }) => [id, name])],
+          ["day", "Departure date (Dhaka)", "date", filters.day < nextHour.slice(0, 10) ? nextHour.slice(0, 10) : filters.day],
+          ["departure", "Departure time (Dhaka)", "time", nextHour.slice(11)], ["capacity", "Capacity", "number", 12],
+        ], async (values) => {
+          await change("trip-schedule", { ...values, company: entry.name });
+          tripFilters = { entityId: entry.id, day: values.day, siteId: values.siteId };
+        });
+      }) : null;
+      results.replaceChildren(el("article", box("line", el("h2", entry.name), schedule),
+        data.entries.length ? data.entries.map((trip) => card(entry, trip)) : el("p", "No trips match."),
+        cursor || data.next ? box("actions", cursor ? btn("First trips", () => load()) : null,
+          data.next ? btn("Next trips", () => load(data.next)) : null) : null));
+    } catch (error) {
+      if (results.isConnected && batch === generation) results.replaceChildren(el("p", error.message));
+    }
+  }
+
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    load();
+  };
+  entity.onchange = () => load(undefined, { day: date.value });
+  load(undefined, { day: initial.day, siteId: initial.siteId });
+}
+
 function assetBoard() {
   const { assetCategories, assetStates, assetConditions, assetTag } = TickyWorkspace;
   const operator = ["hr", "demo"].includes(user.role);
@@ -2140,7 +2280,7 @@ function render() {
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
   if (demoSettings) {
-    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory", "lunch", "seats", "helpdesk", "visitors", "assets"].includes(id))) {
+    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory", "lunch", "seats", "helpdesk", "visitors", "assets", "transport"].includes(id))) {
       if (!Object.values(navigation).flat().includes(app.pages[0])) navigation.WORKSPACE.push(app.pages[0]);
     }
   }
@@ -2152,6 +2292,7 @@ function render() {
   if (page !== "Helpdesk") ticketSelection = null;
   if (page !== "Visitors") visitFilters = null;
   if (page !== "Assets") assetFilters = null;
+  if (page !== "Transport") tripFilters = null;
   const nav = $("nav");
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {
@@ -2255,6 +2396,8 @@ function render() {
     visitorsBoard();
   } else if (page === "Assets") {
     assetBoard();
+  } else if (page === "Transport") {
+    transportBoard();
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");

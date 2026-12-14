@@ -7,7 +7,7 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 |ID and domain|Phase|Status|Dependencies|Code and test evidence|Outstanding check|
 |---|---|---|---|---|---|
 |A01 People|P2–5|In progress|E01–05|H, T, [Directory](../p2/directory.md), [Two-stage approvals](../p1/two-stage-approvals.md)|Verify effective-dated transfers, reporting lines, benefits, tax, approved hiring, probation, grievances, retirement and workforce planning|
-|A02 Facilities|P2|In progress|E03|[Meeting rooms](../p2/meeting-rooms.md), [Lunch rosters and CSV](../p2/lunch.md), [Desk reservation reports](../p2/seat-booking.md), [Visitor schedules and reception](../p2/visitors.md)|Validate representative contention, QR visitor passes, office maps, physical occupancy, and hosted lunch scheduling.|
+|A02 Facilities|P2|In progress|E03|[Meeting rooms](../p2/meeting-rooms.md), [Lunch rosters and CSV](../p2/lunch.md), [Desk reservation reports](../p2/seat-booking.md), [Visitor reception](../p2/visitors.md), [Staff transport](../p2/transport.md)|Validate representative contention, QR visitor passes, office maps, physical occupancy, and hosted lunch scheduling.|
 |A03 Workplace|P1–2|In progress|C02, E03|U, [Workspace](../p1/workspace.md), [Notices](../p2/notices.md), [Directory](../p2/directory.md)|Verify integration delivery, cross-app inbox, tasks and workplace document access|
 |A04 Procurement|P5|Planned|A05, D02|—|Reconcile requisition, supplier approval, PO, receipt and invoice|
 |A05 Finance|P5–6|In progress|E01, E05|F, T|Verify AP/AR, bank matching, close, FX, tax and company separation|

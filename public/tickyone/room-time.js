@@ -29,7 +29,7 @@ const TickyRoomTime = (() => {
     return Boolean(start && end && from <= through && Date.parse(end[1]) - Date.parse(start[0]) <= maxDays * 86400000);
   }
 
-  return { localInput, dayWindow, bookingWindow, dayRange };
+  return { localInput, dayWindow, bookingWindow, dayRange, parseLocal };
 })();
 
 if (typeof module !== "undefined") module.exports = TickyRoomTime;

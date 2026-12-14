@@ -32,4 +32,5 @@
 - [Company Helpdesk](docs/p2/helpdesk.md)
 - [Site visitor schedules and reception](docs/p2/visitors.md)
 - [Equipment allocation and return](docs/p2/assets.md)
+- [Staff transport trips and reservations](docs/p2/transport.md)
 - [Source-grounded notice assistant](docs/p3/notice-assistant.md)
