@@ -46,6 +46,7 @@ const request = (letter, body = {}, db) => {
   return db ? foundation.handle(input, async () => db) : handle(input);
 };
 const action = (letter, revision, type, values) => request(letter, { action: type, values, revision });
+const overview = (letter, entityId = "shared") => request(letter, { action: "workplace-overview", values: { entityId } });
 const employee = (company, name) => ({
   company, name, code: "SAMPLE-01", site: "Head Office", department: "Operations", unit: "Office",
   role: "Analyst", start: "2026-01-01", salary: 50000, allowance: 15, rate: 100,
@@ -1263,6 +1264,13 @@ test("native lunch separates no from unanswered and enforces the Dhaka cutoff an
   const no = await action("e", config.body.revision, "lunch-respond", { ...values, choice: "no" });
   assert.equal(no.status, 200);
   assert.deepEqual((await list("a")).body.companies[0].totals, { yes: 0, no: 1, unanswered: 1 });
+  const lunchTotals = await overview("a");
+  assert.equal(lunchTotals.status, 200);
+  assert.deepEqual(lunchTotals.body.companies, [{ company, metrics: { lunch: { yes: 0, no: 1, unanswered: 1 } } }]);
+  assert.equal((await overview("a", "retail")).status, 403);
+  assert.equal((await overview("c")).status, 403);
+  assert.equal((await overview("e")).status, 403);
+  assert.deepEqual((await overview("b")).body.companies[0].metrics.lunch, { yes: 0, no: 0, unanswered: 0 });
   const audit = (await request("a")).body.data.events.filter(({ action }) => action.startsWith("lunch-"));
   assert.deepEqual(audit.map(({ action }) => action).sort(), ["lunch-cutoff", "lunch-no", "lunch-yes"]);
   t.mock.timers.setTime(Date.parse("2026-12-16T01:00:00.000Z"));
@@ -1486,6 +1494,14 @@ test("helpdesk protects private tickets and records the employee-to-HR workflow"
   assert.equal(entered.status, 200);
   revision = entered.body.revision;
   const [ticket] = (await list("a", { category: "it", status: "open" })).body.entries;
+  const [alert] = (await request("a")).body.workspace.inbox.filter(({ module }) => module === "helpdesk");
+  assert.equal(alert.record, ticket.id);
+  assert.equal(alert.destination, "Helpdesk");
+  assert.ok(!Object.hasOwn(alert, "detail"));
+  assert.equal((await action("f", null, "inbox-read", { company, id: alert.id })).status, 404);
+  const read = await action("a", null, "inbox-read", { company, id: alert.id });
+  assert.equal(read.status, 200);
+  assert.equal(read.body.workspace.inbox.some(({ id }) => id === alert.id), false);
   assert.equal(ticket.title, submitted.title);
   assert.equal(ticket.dueAt, "2026-12-14T06:00:00.000Z");
   assert.equal(ticket.assignee, null);
@@ -1508,6 +1524,8 @@ test("helpdesk protects private tickets and records the employee-to-HR workflow"
   assert.deepEqual((await list("a", { assignment: "unassigned" })).body.entries, []);
   assert.deepEqual((await list("a", { assignment: "mine" })).body.entries, []);
   assert.equal((await list("d", { assignment: "mine" })).body.entries[0].id, ticket.id);
+  assert.ok((await request("e")).body.workspace.inbox.some(({ record, status }) => record === ticket.id && status === "Assigned"));
+  assert.deepEqual((await request("f")).body.workspace.inbox, []);
   assert.deepEqual((await list("a", { overdue: true })).body.entries, []);
 
   const update = (account, type, message) => action(account, revision, type, { company, id: ticket.id, message });
@@ -1524,11 +1542,15 @@ test("helpdesk protects private tickets and records the employee-to-HR workflow"
   revision = adjusted.body.revision;
   t.mock.timers.setTime(Date.parse("2026-12-14T06:05:00.000Z"));
   assert.equal((await list("a", { overdue: true })).body.entries[0].dueAt, ticket.dueAt);
+  assert.ok((await request("d")).body.workspace.inbox.some(({ record, overdue }) => record === ticket.id && overdue === true));
+  assert.ok(!(await request("a")).body.workspace.inbox.some(({ record, overdue }) => record === ticket.id && overdue === true));
+  assert.deepEqual((await overview("a")).body.companies[0].metrics.helpdesk, { active: 1, overdue: 1 });
   assert.equal((await update("a", "ticket-resolve", "")).status, 400);
   const resolved = await update("a", "ticket-resolve", "Sample permissions restored.");
   assert.equal(resolved.status, 200);
   revision = resolved.body.revision;
   assert.deepEqual((await list("a", { overdue: true })).body.entries, []);
+  assert.ok(!(await request("d")).body.workspace.inbox.some(({ record, overdue }) => record === ticket.id && overdue === true));
   assert.equal((await detail("e", ticket.id)).body.ticket.resolvedAt, "2026-12-14T06:05:00.000Z");
   assert.equal((await update("e", "ticket-comment", "Please recheck")).status, 409);
   assert.deepEqual((await list("e", { status: "open" })).body.entries, []);
@@ -1618,6 +1640,7 @@ test("visitor scheduling scopes guest records and enforces reception transitions
   assert.deepEqual(competing.map(({ status }) => status).sort(), [200, 409]);
   revision = competing.find(({ status }) => status === 200).body.revision;
   assert.equal((await update("e", "visit-cancel")).status, 409);
+  assert.deepEqual((await overview("a")).body.companies[0].metrics.visitors, { planned: 0, arrived: 1, departed: 0 });
   const cancelPlan = await plan("e", { visitor: "Fictional second visitor" });
   revision = cancelPlan.body.revision;
   const pending = (await list("a", { day: plannedDay })).body.entries.find(({ status }) => status === "planned");
@@ -1698,6 +1721,8 @@ test("assets enforce company allocation, employee receipt, and maintenance befor
   const [holder, other] = attempts[0].status === 200 ? ["e", "f"] : ["f", "e"];
   revision = attempts.find(({ status }) => status === 200).body.revision;
   assert.equal((await list(holder)).body.entries[0].state, "assigned");
+  assert.ok((await request(holder)).body.workspace.inbox.some(({ record, status }) => record === asset.id && status === "Assigned"));
+  assert.deepEqual((await request(other)).body.workspace.inbox, []);
   assert.deepEqual((await list(other)).body.entries, []);
   assert.equal((await update(other, "asset-acknowledge")).status, 404);
   assert.equal((await update("a", "asset-retire")).status, 409);
@@ -1708,11 +1733,14 @@ test("assets enforce company allocation, employee receipt, and maintenance befor
   const requested = await update(holder, "asset-request-return");
   assert.equal(requested.status, 200);
   revision = requested.body.revision;
+  assert.ok((await request("a")).body.workspace.inbox.some(({ record, status }) => record === asset.id && status === "Return requested"));
+  assert.deepEqual((await request(holder)).body.workspace.inbox, []);
   assert.equal((await update(holder, "asset-return", { condition: "good" })).status, 403);
   const returned = await update("a", "asset-return", { condition: "damaged" });
   assert.equal(returned.status, 200);
   revision = returned.body.revision;
   assert.equal((await list("a", { state: "maintenance" })).body.entries[0].id, asset.id);
+  assert.deepEqual((await overview("a")).body.companies[0].metrics.assets, { returnRequested: 0, maintenance: 1 });
   assert.equal((await list(holder)).body.entries[0].state, "returned");
   assert.equal((await update("a", "asset-allocate", { employeeCode: "ASSET-" + other })).status, 409);
   const repaired = await update("a", "asset-ready");
@@ -1814,8 +1842,11 @@ test("transport enforces trip capacity, passenger privacy, and departure cutoffs
   const cancelledTrip = (await list(other)).body.entries[1];
   assert.ok(cancelledTrip.cancelledAt);
   assert.equal(cancelledTrip.canRelease, false);
+  assert.ok((await request(other)).body.workspace.inbox.some(({ record, destination }) => record === second.id && destination === "Transport"));
+  assert.deepEqual((await request(holder)).body.workspace.inbox, []);
   assert.equal((await change(holder, "trip-reserve", second.id)).status, 409);
   assert.equal((await passengers("a", second.id)).body.entries.length, 1);
+  assert.deepEqual((await overview("a")).body.companies[0].metrics.transport, { trips: 1, capacity: 1, reserved: 0 });
   t.mock.timers.setTime(Date.parse("2026-12-14T04:00:00.000Z"));
   assert.equal((await change(holder, "trip-reserve")).status, 409);
 });
@@ -1878,6 +1909,8 @@ test("missing meal claims require a recorded Yes and keep decisions company-scop
   assert.deepEqual((await list("f")).body.entries, []);
   assert.deepEqual((await list("b")).body.entries, []);
   const [claim] = (await list("a", { status: "pending" })).body.entries;
+  assert.ok((await request("a")).body.workspace.inbox.some(({ record, status }) => record === claim.id && status === "Pending"));
+  assert.deepEqual((await request("e")).body.workspace.inbox, []);
 
   const review = (account, action, db, atRevision = revision) => request(account, {
     action, revision: atRevision, values: { company, id: claim.id, message: "Fictional kitchen register checked" },
@@ -1890,6 +1923,9 @@ test("missing meal claims require a recorded Yes and keep decisions company-scop
   const [personal] = (await list("e")).body.entries;
   assert.equal(personal.status, outcomes[0].status === 200 ? "confirmed" : "declined");
   assert.equal(personal.decisionNote, "Fictional kitchen register checked");
+  assert.ok((await request("e")).body.workspace.inbox.some(({ record, destination, day: date }) =>
+    record === claim.id && destination === "Lunch" && date === day));
+  assert.deepEqual((await request("f")).body.workspace.inbox, []);
   assert.equal((await review("a", "lunch-claim-confirm")).status, 409);
   const events = (await request("a")).body.data.events.filter(({ record }) => record === claim.id);
   assert.equal(events.length, 2);

@@ -29,6 +29,25 @@ async function setCutoff(tx, tenantId, entity, cutoff) {
 const activeStaff = (entity) => JSON.parse(entity.content).staff
   .filter((person) => person.company === entity.id && person.status === "Active");
 
+async function dailyRows(tx, tenantId, entity, day, self) {
+  const staff = activeStaff(entity).filter(({ id }) => !self || id === entity.employee_id);
+  const responses = await tx.all(`SELECT employee_id,choice FROM tickyone_lunch_response
+    WHERE tenant_id=? AND entity_id=? AND day=?${self ? " AND employee_id=?" : ""}`,
+  [tenantId, entity.id, day, ...(self ? [entity.employee_id] : [])]);
+  const byEmployee = new Map(responses.map(({ employee_id, choice }) => [employee_id, choice]));
+  return staff.map(({ id, code, name, site }) => ({ code, name, site, choice: byEmployee.get(id) ?? null }));
+}
+
+function responseCounts(rows) {
+  const totals = { yes: 0, no: 0, unanswered: 0 };
+  for (const { choice } of rows) totals[choice ?? "unanswered"]++;
+  return totals;
+}
+
+async function dailyCounts(tx, tenantId, entity, day) {
+  return responseCounts(await dailyRows(tx, tenantId, entity, day, false));
+}
+
 async function captureRosters(db, tenantId, clock = Date.now) {
   if (!validId(tenantId)) throw new AppError(400, "Choose a valid tenant ID.");
   const day = localInput(clock()).slice(0, 10);
@@ -80,18 +99,11 @@ async function list(tx, claims, workspaces, values = {}) {
   for (const entity of selected) {
     const cutoff = await cutoffFor(tx, claims.tenantId, entity.id);
     const self = claims.role === "employee";
-    const staff = activeStaff(entity).filter(({ id }) => !self || id === entity.employee_id);
-    const responses = await tx.all(`SELECT employee_id,choice FROM tickyone_lunch_response
-      WHERE tenant_id=? AND entity_id=? AND day=?${self ? " AND employee_id=?" : ""}`,
-    [claims.tenantId, entity.id, day, ...(self ? [entity.employee_id] : [])]);
-    const byEmployee = new Map(responses.map(({ employee_id, choice }) => [employee_id, choice]));
-    const rows = staff.map(({ id, code, name, site }) => ({ code, name, site, choice: byEmployee.get(id) ?? null }));
+    const rows = await dailyRows(tx, claims.tenantId, entity, day, self);
     rows.sort((a, b) => a.name.localeCompare(b.name) || a.code.localeCompare(b.code));
-    const totals = { yes: 0, no: 0, unanswered: 0 };
-    for (const row of rows) totals[row.choice ?? "unanswered"]++;
     companies.push({
       company: entity.name, cutoff, rows,
-      ...(self ? { canRespond: rows.length > 0 && time < cutoff } : { totals }),
+      ...(self ? { canRespond: rows.length > 0 && time < cutoff } : { totals: responseCounts(rows) }),
     });
   }
   return { day, companies };
@@ -160,4 +172,4 @@ async function history(tx, claims, workspaces, values) {
   return { company: entity.name, from, through, rows, rosters };
 }
 
-module.exports = { cutoffFor, setCutoff, list, respond, history, captureRosters };
+module.exports = { cutoffFor, setCutoff, list, respond, history, captureRosters, dailyCounts };

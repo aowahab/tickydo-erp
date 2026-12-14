@@ -113,7 +113,7 @@ let db = JSON.parse(sessionStorage.getItem(key)) || seed(),
   revision,
   workspace,
   company = "",
-  page = "Overview",
+  page = "Apps",
   search = "",
   overdueOnly = false;
 const dialog = $("dialog"),
@@ -242,6 +242,28 @@ function demoInboxItems(reviewer) {
       return TickyWorkspace.withApprovalDeadline(item,
         TickyWorkspace.approvalDeadline(demoHoursFor(item.company)[module], record, item.stage, now, submitted));
     }).filter((item) => item && !sandboxRead.has(item.id));
+}
+
+function sampleWorkplaceInbox() {
+  const ticketItems = demoTickets.filter(({ status }) => status === "open").map(({ company, id, history }) => ({
+    id: "ticket:" + id + ":" + history[0].seq, company, module: "helpdesk", destination: "Helpdesk", record: id,
+    title: "Helpdesk ticket needs review", status: "Open", at: history[0].at, actions: [],
+  }));
+  const mealItems = demoLunchClaims.filter(({ status }) => status === "pending").map(({ company, day, id }) => ({
+    id: "meal:" + id, company, day, module: "lunch", destination: "Lunch", record: id,
+    title: "Meal claim needs review", status: "Pending", actions: [],
+  }));
+  return [...ticketItems, ...mealItems];
+}
+
+function openWorkplaceNotice(item) {
+  company = item.company;
+  const entityId = workspace ? user.entities.find(({ name }) => name === company)?.id : company;
+  if (item.destination === "Helpdesk") ticketSelection = { entityId, id: item.record };
+  if (item.destination === "Lunch") lunchClaimFilters = { entityId, from: item.day, through: item.day };
+  if (item.destination === "Assets") assetFilters = { entityId, tag: item.tag };
+  if (item.destination === "Transport") tripFilters = { entityId, day: item.day };
+  go(item.destination);
 }
 function canReview(module, record) {
   if (user.role === "demo") {
@@ -1528,6 +1550,82 @@ function workplaceDirectory() {
   load(0, "");
 }
 
+function workplaceOverview() {
+  const results = el("div", el("p", "Loading workplace totals…"));
+  view.append(results);
+  const fields = {
+    lunch: { yes: "Yes", no: "No", unanswered: "Unanswered" },
+    seats: { available: "Available", reserved: "Reserved", paused: "Paused and free" },
+    visitors: { planned: "Planned", arrived: "Checked in", departed: "Checked out" },
+    helpdesk: { active: "Active", overdue: "Overdue" },
+    assets: { returnRequested: "Returns requested", maintenance: "In maintenance" },
+    transport: { trips: "Trips", reserved: "Reserved seats", capacity: "Total seats" },
+  };
+
+  function sampleTotals(name) {
+    const lunch = { yes: 0, no: 0, unanswered: 0 };
+    const active = db.staff.filter(({ company, status }) => company === name && status === "Active");
+    for (let index = 0; index < active.length; index++) {
+      const choice = [demoLunchChoices.get(name), "yes", "no"][index];
+      lunch[choice || "unanswered"]++;
+    }
+    const seats = { available: 0, reserved: 0, paused: 0 };
+    const held = new Set(demoSeatBookings.filter(({ company, day, cancelled }) => company === name && day === today && !cancelled)
+      .map(({ seatId }) => seatId));
+    for (const desk of demoDesks.filter(({ company }) => company === name)) {
+      seats[held.has(desk.id) ? "reserved" : desk.paused ? "paused" : "available"]++;
+    }
+    const guests = demoVisits.filter(({ company, day }) => company === name && day === today);
+    const tickets = demoTickets.filter(({ company, status }) => company === name && status !== "resolved");
+    const assets = demoAssets.filter(({ company }) => company === name);
+    const trips = demoTrips.filter(({ company, day, cancelledAt }) => company === name && day === today && !cancelledAt);
+    const now = new Date().toISOString();
+    const all = {
+      lunch, seats, visitors: {
+        planned: guests.filter(({ status }) => status === "planned").length,
+        arrived: guests.filter(({ status }) => status === "checked-in").length,
+        departed: guests.filter(({ status }) => status === "checked-out").length,
+      },
+      helpdesk: { active: tickets.length, overdue: tickets.filter(({ dueAt }) => dueAt && dueAt < now).length },
+      assets: {
+        returnRequested: assets.filter(({ history: [assignment] }) => assignment?.returnRequestedAt && !assignment.returnedAt).length,
+        maintenance: assets.filter(({ state }) => state === "maintenance").length,
+      },
+      transport: { trips: trips.length, reserved: trips.reduce((sum, trip) => sum + trip.passengers.length, 0),
+        capacity: trips.reduce((sum, trip) => sum + trip.capacity, 0) },
+    };
+    return Object.fromEntries(Object.entries(all).filter(([module]) => enabled(module, name)));
+  }
+
+  function companySummary({ company: name, metrics }) {
+    return el("div", el("h2", name), box("app-grid", Object.entries(metrics).map(([module, counts]) => {
+      const page = TickyWorkspace.overviewApps[module];
+      const definitions = el("dl");
+      definitions.className = "workplace-counts";
+      definitions.append(...Object.entries(fields[module]).map(([field, label]) =>
+        el("div", el("dt", label), el("dd", String(counts[field])))));
+      return el("article", el("h3", page), definitions, btn("Open " + page, () => {
+        company = name;
+        go(page);
+      }));
+    })));
+  }
+
+  async function load() {
+    try {
+      const entityId = token && company ? user.entities.find(({ name }) => name === company)?.id : undefined;
+      const data = token ? await privateRequest(token, { action: "workplace-overview", values: { entityId } }) : {
+        day: today,
+        companies: companies().map((name) => ({ company: name, metrics: sampleTotals(name) })).filter(({ metrics }) => Object.keys(metrics).length),
+      };
+      if (results.isConnected) results.replaceChildren(el("p", data.day + " · Dhaka"), ...data.companies.map(companySummary));
+    } catch (error) {
+      if (results.isConnected) results.replaceChildren(el("p", error.message));
+    }
+  }
+  load();
+}
+
 function transportBoard() {
   const operator = ["hr", "demo"].includes(user.role);
   const entities = companies().filter((name) => enabled("transport", name)).map((name) => ({
@@ -2356,6 +2454,11 @@ function render() {
   const companiesInView = company ? [company] : allCompanies;
   const apps = (workspace?.apps || TickyWorkspace.catalogue(user.role, demoSettings ? TickyWorkspace.ids : TickyWorkspace.defaultIds))
     .filter(({ id }) => !scopedApps || companiesInView.some((name) => enabled(id, name)));
+  const workplaceIds = ["notices", "rooms", "links", "directory", "lunch", "seats", "helpdesk", "visitors", "assets", "transport"];
+  const workplaceApps = apps.filter(({ id }) => workplaceIds.includes(id));
+  const hrApps = apps.filter(({ id }) => !workplaceIds.includes(id));
+  const showWorkplaceOverview = (demoSettings || user.role === "hr") && workplaceApps.some(({ id }) => Object.hasOwn(TickyWorkspace.overviewApps, id));
+  const workplacePages = [...(showWorkplaceOverview ? ["Workplace overview"] : []), ...workplaceApps.flatMap(({ pages }) => pages)];
   const fullCompanyView = !admin && allCompanies.filter((name) => !company || name === company)
     .every((name) => TickyWorkspace.defaultIds.every((id) => enabled(id, name)));
   const navigation = tenantAdmin ? { ADMINISTRATION: ["Organization", "People & access"] }
@@ -2363,20 +2466,17 @@ function render() {
     : scopedApps
     ? {
         WORKSPACE: ["Apps", "Inbox", ...(user.role === "employee" ? ["Self-service"] : []), ...(demoSettings ? ["Module settings"] : [])],
+        WORKPLACE: workplacePages,
         GROUP: user.role !== "employee" && fullCompanyView ? ["Overview", "Companies", "Self-service"] : [],
-        APPS: apps.flatMap(({ pages }) => pages),
+        "HR APPS": hrApps.flatMap(({ pages }) => pages),
       }
     : user.role === "employee"
       ? { PERSONAL: ["Apps", "Inbox", "Self-service", "Leave", "Attendance", "Payslips", "Training", "Performance"] }
-      : { WORKSPACE: ["Apps", "Inbox", ...(demoSettings ? ["Module settings"] : [])], ...groups };
+      : { WORKSPACE: ["Apps", "Inbox", ...(demoSettings ? ["Module settings"] : [])],
+        WORKPLACE: workplacePages, ...groups };
   if (canSetNotifications) navigation.WORKSPACE.push("Notifications");
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
-  if (demoSettings) {
-    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory", "lunch", "seats", "helpdesk", "visitors", "assets", "transport"].includes(id))) {
-      if (!Object.values(navigation).flat().includes(app.pages[0])) navigation.WORKSPACE.push(app.pages[0]);
-    }
-  }
   if (demoSettings || (workspace && ["hr", "reviewer"].includes(user.role) && apps.some(({ id }) => id === "audit"))) {
     navigation.CONTROL = [...(navigation.CONTROL || []), "Audit history"];
   }
@@ -2490,6 +2590,8 @@ function render() {
     visitorsBoard();
   } else if (page === "Assets") {
     assetBoard();
+  } else if (page === "Workplace overview") {
+    workplaceOverview();
   } else if (page === "Transport") {
     transportBoard();
   } else if (page === "Approval routing") {
@@ -2520,10 +2622,13 @@ function render() {
   } else if (page === "Audit history") {
     auditBrowser();
   } else if (page === "Apps") {
-    view.append(apps.length ? box("app-grid", apps.map(({ name, pages }) => {
-      const links = pages.map((destination) => btn(destination, () => go(destination)));
-      return el("article", pages.length > 1 || name !== pages[0] ? el("h2", name) : null, box("actions", links));
-    })) : el("article", el("p", "No apps available for this selection.")));
+    for (const [heading, entries] of [["Workplace", workplaceApps], ["HR apps", hrApps]]) {
+      if (entries.length) view.append(el("h2", heading), box("app-grid", entries.map(({ name, pages }) => {
+        const links = pages.map((destination) => btn(destination, () => go(destination)));
+        return el("article", pages.length > 1 || name !== pages[0] ? el("h3", name) : null, box("actions", links));
+      })));
+    }
+    if (!apps.length) view.append(el("article", el("p", "No apps available for this selection.")));
   } else if (page === "Inbox") {
     const demoItems = demoSettings ? demoInboxItems(demoReviewer) : [];
     if (demoSettings) {
@@ -2551,13 +2656,13 @@ function render() {
         }));
       }
     }
-    const items = (workspace?.inbox || (demoSettings ? demoItems : TickyWorkspace.inbox(db, user)))
-      .filter((item) => (!company || item.company === company) && enabled(TickyWorkspace.moduleForData(item.list), item.company) &&
+    const items = (workspace?.inbox || (demoSettings ? [...demoItems, ...sampleWorkplaceInbox()] : TickyWorkspace.inbox(db, user)))
+      .filter((item) => (!company || item.company === company) && enabled(item.module || TickyWorkspace.moduleForData(item.list), item.company) &&
         !item.read)
       .filter((item) => !sandboxRead.has(item.id))
       .sort((a, b) => Number(Boolean(b.overdue)) - Number(Boolean(a.overdue)) ||
         Number(Boolean(b.actions.length)) - Number(Boolean(a.actions.length)) ||
-        (a.dueAt || "9999").localeCompare(b.dueAt || "9999"));
+        (a.dueAt || "9999").localeCompare(b.dueAt || "9999") || (b.at || "").localeCompare(a.at || ""));
     if (overdueOnly || items.some((item) => item.dueAt)) {
       const filter = select([["all", "All inbox items"], ["overdue", "Overdue only"]], overdueOnly ? "overdue" : "all");
       filter.setAttribute("aria-label", "Inbox filter");
@@ -2568,9 +2673,9 @@ function render() {
       tools.append(filter);
     }
     const visibleItems = overdueOnly ? items.filter(({ overdue }) => overdue) : items;
-    if (!visibleItems.length) view.append(el("article", el("p", overdueOnly ? "No overdue approvals." : "You're all caught up.")));
+    if (!visibleItems.length) view.append(el("article", el("p", overdueOnly ? "No overdue items." : "You're all caught up.")));
     for (const item of visibleItems) {
-      const record = db[item.list].find(({ id, company }) => id === item.record && company === item.company);
+      const record = db[item.list]?.find(({ id, company }) => id === item.record && company === item.company);
       const deliveries = item.deliveries || (demoSettings ? demoDeliveries.get(item.id)?.deliveries : null);
       const controls = item.actions.length
         ? item.actions.map(([key, label]) => action(label, key, record))
@@ -2585,6 +2690,7 @@ function render() {
             button.disabled = false;
           }
         })];
+      if (item.destination) controls.unshift(btn("Open " + item.destination, () => openWorkplaceNotice(item)));
       const due = item.dueAt ? el("time", deadlineFormat.format(new Date(item.dueAt)) + " (Dhaka)") : null;
       if (due) due.dateTime = item.dueAt;
       const deadline = due ? el("p", item.overdue ? "Overdue since " : "Due ", due) : null;
@@ -2592,7 +2698,7 @@ function render() {
       const stage = item.stage ? TickyWorkspace.stageLabel(item.stage) : "";
       const badge = item.escalation ? ["Escalated", stage].filter(Boolean).join(" · ") : stage || item.status;
       view.append(el("article", box("line", el("h2", item.title), el("em", badge)),
-        el("p", [item.employee, item.company, item.detail].join(" · ")),
+        el("p", [item.employee, item.company, item.day, item.tag, item.detail].filter(Boolean).join(" · ")),
         deadline,
         deliveries?.length ? el("p", deliveries.map(({ channel, status }) => channelLabels[channel] + " · " + status).join(" / ")) : null,
         box("actions", controls)));

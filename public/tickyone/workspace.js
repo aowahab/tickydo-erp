@@ -64,6 +64,7 @@ const TickyWorkspace = (() => {
   const assetStates = { available: "Available", assigned: "Assigned", maintenance: "Maintenance", retired: "Retired", returned: "Returned" };
   const assetConditions = { good: "Good", service: "Needs service", damaged: "Damaged" };
   const assetTag = (tag) => typeof tag === "string" && /^[A-Z0-9][A-Z0-9_-]{0,31}$/i.test(tag.trim()) ? tag.trim().toUpperCase() : null;
+  const overviewApps = { lunch: "Lunch", seats: "Seat booking", visitors: "Visitors", helpdesk: "Helpdesk", assets: "Assets", transport: "Transport" };
   function connectedUrl(input) {
     if (typeof input !== "string" || input.length > 2048 || !/^https:\/\//i.test(input.trim()) || /[\p{Cc}\\]/u.test(input)) return null;
     try {
@@ -195,7 +196,7 @@ const TickyWorkspace = (() => {
   return { ids, defaultIds, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
     isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, withApprovalDeadline,
     configurationActions, connectedProviders, connectedAudiences, ticketCategories, ticketStatuses, ticketTransitions, normalizeTicketTargets, ticketDue, visitStatuses,
-    assetCategories, assetStates, assetConditions, assetTag, lunchClaimStatuses,
+    assetCategories, assetStates, assetConditions, assetTag, lunchClaimStatuses, overviewApps,
     connectedUrl, auditCsv, lunchCsv, lunchChoice, seatReportCsv, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

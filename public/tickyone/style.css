@@ -159,6 +159,21 @@ dialog {
 .app-grid article {
   margin: 0;
 }
+.workplace-counts {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+.workplace-counts div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.workplace-counts dd {
+  margin: 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
 article .line {
   margin-bottom: 6px;
 }

@@ -27,6 +27,8 @@ const helpdesk = require("./helpdesk");
 const visitors = require("./visitors");
 const assets = require("./assets");
 const transport = require("./transport");
+const workplaceInbox = require("./workplace-inbox");
+const workplaceOverview = require("./workplace-overview");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -216,7 +218,8 @@ function reviewStep(workspace, module, record) {
 }
 
 async function inboxItems(tx, claims, context, workspace, now, data = scopedData(claims, context, workspace)) {
-  return escalation.inboxItems(tx, claims.tenantId, workspace, actorFor(claims, context.actor.name, workspace), data, now);
+  const approvals = await escalation.inboxItems(tx, claims.tenantId, workspace, actorFor(claims, context.actor.name, workspace), data, now);
+  return [...approvals, ...await workplaceInbox.inboxItems(tx, claims, workspace, now)];
 }
 
 async function read(tx, claims, context) {
@@ -305,6 +308,7 @@ async function write(tx, claims, context, body) {
   const entity = context.workspaces.find(({ name }) => name === body.values.company);
   if (!entity) throw new AppError(403, "Company access denied.");
   if (body.action === "inbox-read") {
+    if (typeof body.values.id !== "string" || body.values.id.length > 240) throw new AppError(404, "Inbox notice unavailable.");
     const items = await inboxItems(tx, claims, context, entity, Date.now());
     const item = items.find(({ id, actions }) => id === body.values.id && !actions.length);
     if (!item) throw new AppError(404, "Inbox notice unavailable.");
@@ -428,6 +432,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "asset-history") return assets.history(tx, claims, context.workspaces, body.values);
       if (body.action === "list-trips") return transport.list(tx, claims, context.workspaces, body.values);
       if (body.action === "transport-passengers") return transport.passengers(tx, claims, context.workspaces, body.values);
+      if (body.action === "workplace-overview") return workplaceOverview.summary(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);
       return read(tx, claims, context);
