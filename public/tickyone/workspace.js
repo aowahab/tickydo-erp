@@ -50,11 +50,20 @@ const TickyWorkspace = (() => {
     return { displayName: name, theme };
   }
   function auditCsv(entries) {
-    const cells = [
+    return csv([
       ["Time (UTC)", "Company", "Actor", "Subject ID", "Action", "Record ID", "Previous modules", "Selected modules"],
       ...entries.map(({ at, company, actor, subjectId, action, record, beforeModules, afterModules }) =>
         [at, company, actor, subjectId, action, record, beforeModules?.join(", "), afterModules?.join(", ")]),
-    ];
+    ]);
+  }
+  function lunchCsv(company, printed, entries) {
+    return csv([
+      ["Serial", "Company", "Lunch date (Dhaka)", "Print date (Dhaka)", "Employee code or ID", "Employee", "Site", "Response", "Employee details"],
+      ...entries.map(({ day, code, name, site, choice, identitySource }, index) =>
+        [index + 1, company, day, printed, code, name, site, choice === "yes" ? "Yes" : "No", identitySource]),
+    ]);
+  }
+  function csv(cells) {
     return "\ufeff" + cells.map((row) => row.map((value) => {
       const raw = String(value ?? "");
       const safe = /^[\s\uFEFF]*[=+@-]/u.test(raw) || /^[\t\r\n]/.test(raw) ? "'" + raw : raw;
@@ -147,6 +156,6 @@ const TickyWorkspace = (() => {
 
   return { ids, defaultIds, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
     isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, withApprovalDeadline,
-    configurationActions, connectedProviders, connectedAudiences, connectedUrl, auditCsv, catalogue, project, inbox };
+    configurationActions, connectedProviders, connectedAudiences, connectedUrl, auditCsv, lunchCsv, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

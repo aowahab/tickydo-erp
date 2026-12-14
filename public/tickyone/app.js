@@ -685,10 +685,14 @@ function sandboxAudit({ from, through, category, cursor }) {
 }
 
 function downloadAudit(entries) {
-  const url = URL.createObjectURL(new Blob([TickyWorkspace.auditCsv(entries)], { type: "text/csv;charset=utf-8" }));
+  downloadCsv("tickyone-audit.csv", TickyWorkspace.auditCsv(entries));
+}
+
+function downloadCsv(filename, content) {
+  const url = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }));
   const link = el("a");
   link.href = url;
-  link.download = "tickyone-audit.csv";
+  link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -1408,6 +1412,81 @@ function workplaceDirectory() {
   load(0, "");
 }
 
+function lunchHistory(reportCompanies, currentDay, demoRows) {
+  if (!reportCompanies.length) return null;
+  const preview = el("div");
+  const form = el("form");
+  form.className = "audit-filters";
+  const companySelect = select(reportCompanies.map(({ id, name }) => [id, name]));
+  const from = el("input");
+  const through = el("input");
+  for (const field of [from, through]) {
+    field.type = "date";
+    field.max = currentDay;
+    field.required = true;
+  }
+  from.value = currentDay.slice(0, 7) + "-01";
+  through.value = currentDay;
+  const submit = el("button", "View history");
+  form.append(el("label", "Report company", companySelect), el("label", "From (Dhaka)", from),
+    el("label", "Through (Dhaka)", through), submit);
+
+  function show(report) {
+    const query = el("input");
+    query.type = "search";
+    const rows = el("div");
+    const labels = { recorded: "At response", current: "Current staff record", "id-only": "Employee ID only" };
+    const pageSize = 50;
+    function renderRows(offset = 0) {
+      const search = query.value.trim().toLocaleLowerCase();
+      const filtered = report.rows.filter(({ code, name }) => [code, name].some((value) => value?.toLocaleLowerCase().includes(search)));
+      const yes = filtered.filter(({ choice }) => choice === "yes").length;
+      const page = filtered.slice(offset, offset + pageSize);
+      const csv = filtered.length ? btn("Download CSV", () => downloadCsv(
+        "tickyone-lunch-" + report.from + "-to-" + report.through + ".csv",
+        TickyWorkspace.lunchCsv(report.company, TickyRoomTime.localInput(Date.now()).slice(0, 10), filtered),
+      )) : null;
+      rows.replaceChildren(el("div", box("line", el("p", "Yes " + yes + " · No " + (filtered.length - yes)), csv),
+        page.length ? table("Responses", ["Date", "Employee code or ID", "Employee", "Site", "Response", "Employee details"],
+          page.map((row) => [row.day, row.code, row.name || "—", row.site || "—", row.choice === "yes" ? "Yes" : "No", labels[row.identitySource]]))
+          : el("p", "No submitted responses match."),
+        filtered.length > pageSize ? box("actions",
+          offset ? btn("Previous responses", () => renderRows(offset - pageSize)) : null,
+          el("span", (offset + 1) + "–" + (offset + page.length) + " of " + filtered.length),
+          offset + pageSize < filtered.length ? btn("Next responses", () => renderRows(offset + pageSize)) : null) : null));
+    }
+    query.oninput = () => renderRows();
+    preview.replaceChildren(el("h3", report.company + " · " + report.from + " to " + report.through),
+      el("label", "Find by employee name or code", query), rows);
+    renderRows();
+  }
+
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const range = { from: from.value, through: through.value };
+    if (!TickyRoomTime.dayRange(range.from, range.through, 31) || range.through > currentDay) {
+      preview.replaceChildren(el("p", "Choose up to 31 days ending today or earlier (Dhaka)."));
+      return;
+    }
+    submit.disabled = true;
+    preview.replaceChildren(el("p", "Loading history…"));
+    try {
+      const entityId = companySelect.value;
+      const report = token ? await privateRequest(token, { action: "lunch-history", values: { ...range, entityId } }) : {
+        company: entityId, ...range,
+        rows: demoRows(entityId).filter(({ day }) => day >= range.from && day <= range.through),
+      };
+      if (preview.isConnected) show(report);
+    } catch (error) {
+      if (preview.isConnected) preview.replaceChildren(el("p", error.message));
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  return el("article", el("details", el("summary", "Lunch history"),
+    el("p", "Includes submitted Yes and No responses."), form, preview));
+}
+
 function lunchBoard() {
   const results = el("div");
   view.append(results);
@@ -1443,7 +1522,16 @@ function lunchBoard() {
         }),
       };
       if (!results.isConnected) return;
-      results.replaceChildren(...data.companies.map(({ company: name, cutoff, rows, canRespond, totals }) => {
+      const reports = user.role === "hr" || user.role === "demo" ? lunchHistory(data.companies.map(({ company: name }) => ({
+        id: token ? user.entities.find((entity) => entity.name === name).id : name, name,
+      })), data.day, (name) => {
+        const roster = data.companies.find((entry) => entry.company === name).rows;
+        const yesterday = TickyRoomTime.localInput(Date.now() - 86400000).slice(0, 10);
+        const submitted = roster.filter(({ choice }) => choice).map((row) => ({ ...row, day: data.day, identitySource: "recorded" }));
+        const samples = roster.slice(0, 2).map((row, index) => ({ ...row, day: yesterday, choice: index ? "no" : "yes", identitySource: "recorded" }));
+        return [...submitted, ...samples];
+      }) : null;
+      results.replaceChildren(...(reports ? [reports] : []), ...data.companies.map(({ company: name, cutoff, rows, canRespond, totals }) => {
         const response = user.role === "employee" || user.role === "demo" ? showResponse(name, rows[0], data.day, canRespond) : null;
         const roster = totals ? [
           el("p", "Yes " + totals.yes + " · No " + totals.no + " · Unanswered " + totals.unanswered),

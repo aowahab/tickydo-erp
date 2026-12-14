@@ -383,6 +383,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "ask-notices") return noticeAssistant.prepare(tx, claims, context.workspaces, body.values);
       if (body.action === "list-directory") return directory.list(claims, context.workspaces, body.values);
       if (body.action === "list-lunch") return lunch.list(tx, claims, context.workspaces, body.values);
+      if (body.action === "lunch-history") return lunch.history(tx, claims, context.workspaces, body.values);
       if (body.action === "list-seats") return seats.list(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);

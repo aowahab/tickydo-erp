@@ -7,7 +7,7 @@ const handle = require("../hr/service");
 const { database } = require("../hr/foundation/store");
 const { provision } = require("../hr/foundation/provision");
 const { queueEscalations, simulate, runCycle, recentRuns } = require("../hr/foundation/notifications");
-const { auditCsv } = require("../public/tickyone/workspace");
+const { auditCsv, lunchCsv } = require("../public/tickyone/workspace");
 const noticeAssistant = require("../hr/foundation/notice-assistant");
 
 const key = (character) => "Bearer " + character.repeat(64);
@@ -60,7 +60,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
-      "020-workplace-seats", "021-seat-availability"]);
+      "020-workplace-seats", "021-seat-availability", "022-lunch-history"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -1187,6 +1187,16 @@ test("native lunch separates no from unanswered and enforces the Dhaka cutoff an
   ] }] });
   const day = (await list("a")).body.day;
   assert.equal(day, "2026-12-15");
+  const yesterday = "2026-12-14";
+  const history = (account, values = {}) => request(account, {
+    action: "lunch-history", values: { entityId: "shared", from: yesterday, through: day, ...values },
+  });
+  assert.equal((await history("a", { entityId: "retail" })).status, 403);
+  assert.equal((await history("a", { from: "2026-11-14" })).status, 400);
+  assert.equal((await history("a", { through: "2026-12-16" })).status, 400);
+  assert.equal((await history("a", { from: "2026-11-31" })).status, 400);
+  for (const account of ["c", "e", "f"]) assert.equal((await history(account)).status, 403);
+  assert.deepEqual((await history("a")).body.rows, []);
   assert.deepEqual((await list("a")).body.companies[0].totals, { yes: 0, no: 0, unanswered: 2 });
   assert.equal((await list("c")).status, 403);
   assert.equal((await list("e", "retail")).status, 403);
@@ -1214,6 +1224,26 @@ test("native lunch separates no from unanswered and enforces the Dhaka cutoff an
   t.mock.timers.setTime(Date.parse("2026-12-16T01:00:00.000Z"));
   assert.equal((await action("e", no.body.revision, "lunch-respond", values)).status, 409);
   assert.deepEqual((await list("a")).body.companies[0].totals, { yes: 0, no: 0, unanswered: 2 });
+
+  await db.run(`INSERT INTO tickyone_lunch_response (tenant_id,entity_id,day,employee_id,choice,actor_id,updated_at)
+    VALUES (?,'shared',?,?,'yes','operator','2026-12-14T03:00:00.000Z')`, [tenant, yesterday, other.id]);
+  const record = await db.get("SELECT content FROM tickyone_company_workspace WHERE tenant_id=? AND entity_id='shared'", [tenant]);
+  const snapshot = JSON.parse(record.content);
+  Object.assign(snapshot.staff.find(({ id }) => id === self.id), { name: "Renamed sample", site: "New sample site", status: "Inactive" });
+  await db.run("UPDATE tickyone_company_workspace SET content=? WHERE tenant_id=? AND entity_id='shared'", [JSON.stringify(snapshot), tenant]);
+  const report = await history("a");
+  assert.equal(report.status, 200);
+  assert.equal(report.body.company, company);
+  assert.deepEqual(report.body.rows, [
+    { day, choice: "no", code: "SAMPLE-01", name: "Sample lunch member", site: "Head Office", identitySource: "recorded" },
+    { day: yesterday, choice: "yes", code: "SAMPLE-02", name: "Second lunch member", site: "Head Office", identitySource: "current" },
+  ]);
+  assert.deepEqual((await history("b")).body.rows, []);
+  assert.deepEqual((await history("a", { from: day })).body.rows, report.body.rows.slice(0, 1));
+  const exported = lunchCsv(company, day, [{ ...report.body.rows[0], name: '=SAMPLE("Bangla বাংলা")' }]);
+  assert.ok(exported.startsWith("\ufeff"));
+  assert.ok(exported.includes('"1","Shared Company","2026-12-15","2026-12-15","SAMPLE-01"'));
+  assert.ok(exported.includes(`"'=SAMPLE(""Bangla বাংলা"")","Head Office","No","recorded"`));
 });
 
 test("seat booking scopes desks, enforces one per day, and releases cancelled desks", async () => {

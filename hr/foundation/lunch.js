@@ -1,8 +1,12 @@
 "use strict";
 
 const { AppError } = require("../../lib/errors");
+const { validId } = require("./policy");
 const { advanceCompanyRevision } = require("./store");
-const { localInput } = require("../../public/tickyone/room-time");
+const { localInput, dayRange } = require("../../public/tickyone/room-time");
+
+const historyLimit = 10000;
+const identity = ({ code, name, site }) => ({ code, name, site });
 
 async function cutoffFor(tx, tenantId, entityId) {
   const row = await tx.get("SELECT cutoff FROM tickyone_lunch_policy WHERE tenant_id=? AND entity_id=?", [tenantId, entityId]);
@@ -55,7 +59,8 @@ async function respond(tx, claims, actor, entity, values) {
   if (claims.role !== "employee") throw new AppError(403, "Only employees may submit a lunch response.");
   if (values.employeeId !== undefined && values.employeeId !== entity.employee_id) throw new AppError(403, "Employee access denied.");
   if (!["yes", "no"].includes(values.choice)) throw new AppError(400, "Choose Yes or No.");
-  if (!activeStaff(entity).some(({ id }) => id === entity.employee_id)) {
+  const person = activeStaff(entity).find(({ id }) => id === entity.employee_id);
+  if (!person) {
     throw new AppError(403, "An active employee assignment is required.");
   }
   const revision = await advanceCompanyRevision(tx, claims.tenantId, entity);
@@ -66,15 +71,40 @@ async function respond(tx, claims, actor, entity, values) {
   if (time >= cutoff) throw new AppError(409, "The lunch response window has closed.");
   const at = new Date(now).toISOString();
   const saved = await tx.get(`INSERT INTO tickyone_lunch_response
-    (tenant_id,entity_id,day,employee_id,choice,actor_id,updated_at) VALUES (?,?,?,?,?,?,?)
+    (tenant_id,entity_id,day,employee_id,choice,actor_id,updated_at,employee_snapshot) VALUES (?,?,?,?,?,?,?,?)
     ON CONFLICT (tenant_id,entity_id,day,employee_id) DO UPDATE SET choice=excluded.choice,
-      actor_id=excluded.actor_id,updated_at=excluded.updated_at
+      actor_id=excluded.actor_id,updated_at=excluded.updated_at,employee_snapshot=excluded.employee_snapshot
       WHERE tickyone_lunch_response.choice<>excluded.choice RETURNING employee_id`,
-  [claims.tenantId, entity.id, day, entity.employee_id, values.choice, claims.subjectId, at]);
+  [claims.tenantId, entity.id, day, entity.employee_id, values.choice, claims.subjectId, at, JSON.stringify(identity(person))]);
   if (saved) await tx.run(`INSERT INTO tickyone_audit (tenant_id,entity_id,id,subject_id,actor,action,record_id,at)
     VALUES (?,?,?,?,?,?,?,?)`,
   [claims.tenantId, entity.id, crypto.randomUUID(), claims.subjectId, actor, "lunch-" + values.choice, day + ":" + entity.employee_id, at]);
   entity.revision = revision;
 }
 
-module.exports = { cutoffFor, setCutoff, list, respond };
+async function history(tx, claims, workspaces, values) {
+  if (claims.role !== "hr") throw new AppError(403, "Only company HR can view lunch history.");
+  if (!values || typeof values !== "object" || Array.isArray(values) || !validId(values.entityId)) {
+    throw new AppError(400, "Choose a company.");
+  }
+  const entity = workspaces.find(({ id, modules }) => id === values.entityId && modules.includes("lunch"));
+  if (!entity) throw new AppError(403, "Lunch is unavailable for this selection.");
+  const { from, through } = values;
+  const today = localInput(Date.now()).slice(0, 10);
+  if (!dayRange(from, through, 31) || through > today) {
+    throw new AppError(400, "Choose up to 31 days ending today or earlier (Dhaka).");
+  }
+  const responses = await tx.all(`SELECT day,employee_id,choice,employee_snapshot FROM tickyone_lunch_response
+    WHERE tenant_id=? AND entity_id=? AND day>=? AND day<=? ORDER BY day DESC,employee_id LIMIT ?`,
+  [claims.tenantId, entity.id, from, through, historyLimit + 1]);
+  if (responses.length > historyLimit) throw new AppError(422, "More than 10,000 responses. Choose a shorter date range.");
+  const staff = new Map(JSON.parse(entity.content).staff.filter(({ company }) => company === entity.id).map((person) => [person.id, person]));
+  const rows = responses.map(({ day, employee_id, choice, employee_snapshot }) => {
+    const person = staff.get(employee_id);
+    const details = employee_snapshot ? JSON.parse(employee_snapshot) : person ? identity(person) : { code: employee_id };
+    return { day, choice, ...details, identitySource: employee_snapshot ? "recorded" : person ? "current" : "id-only" };
+  });
+  return { company: entity.name, from, through, rows };
+}
+
+module.exports = { cutoffFor, setCutoff, list, respond, history };

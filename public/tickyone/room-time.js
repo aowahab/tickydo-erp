@@ -22,7 +22,14 @@ const TickyRoomTime = (() => {
     return { startsAt: new Date(from).toISOString(), endsAt: new Date(through).toISOString() };
   }
 
-  return { localInput, dayWindow, bookingWindow };
+  function dayRange(from, through, maxDays) {
+    if (typeof from !== "string" || typeof through !== "string") return false;
+    const start = dayWindow(from);
+    const end = dayWindow(through);
+    return Boolean(start && end && from <= through && Date.parse(end[1]) - Date.parse(start[0]) <= maxDays * 86400000);
+  }
+
+  return { localInput, dayWindow, bookingWindow, dayRange };
 })();
 
 if (typeof module !== "undefined") module.exports = TickyRoomTime;
