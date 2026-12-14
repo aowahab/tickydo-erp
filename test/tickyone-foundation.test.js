@@ -7,7 +7,7 @@ const handle = require("../hr/service");
 const { database } = require("../hr/foundation/store");
 const { provision } = require("../hr/foundation/provision");
 const { queueEscalations, simulate, runCycle, recentRuns } = require("../hr/foundation/notifications");
-const { auditCsv, lunchCsv } = require("../public/tickyone/workspace");
+const { auditCsv, lunchCsv, seatReportCsv } = require("../public/tickyone/workspace");
 const noticeAssistant = require("../hr/foundation/notice-assistant");
 const { captureRosters } = require("../hr/foundation/lunch");
 
@@ -61,7 +61,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
-      "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters"]);
+      "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -1272,6 +1272,9 @@ test("seat booking scopes desks, enforces one per day, and releases cancelled de
   await provision(db, { tenants: [group, { ...beta, id: "seat-beta", entities: [{ ...beta.entities[0], modules: deskModules }] }] });
 
   const list = (account, date = day, entityId = "shared") => request(account, { action: "list-seats", values: { day: date, entityId } });
+  const report = (account, values = {}) => request(account, {
+    action: "seat-report", values: { entityId: "shared", from: day, through: tomorrow, ...values },
+  });
   assert.equal((await list("a", day, "retail")).status, 403);
   assert.equal((await list("a", "2099-02-30")).status, 400);
   let revision = (await request("a")).body.revision;
@@ -1360,6 +1363,19 @@ test("seat booking scopes desks, enforces one per day, and releases cancelled de
   const [replacementDesk] = (await list("a")).body.companies[0].desks;
   assert.equal((await cancel("a", replacementDesk.bookingId)).status, 200);
   assert.equal((await list("a")).body.companies[0].desks[0].booked, false);
+  const summary = await report("a", { siteId: "hq" });
+  assert.equal(summary.status, 200);
+  assert.deepEqual(summary.body.entries, [
+    { day: tomorrow, site: "Head Office", reserved: 1, cancelled: 0 },
+    { day, site: "Head Office", reserved: 0, cancelled: 2 },
+  ]);
+  assert.deepEqual((await report("a")).body.entries, summary.body.entries);
+  assert.deepEqual((await report("b")).body.entries, []);
+  for (const account of [winner, "c"]) assert.equal((await report(account)).status, 403);
+  assert.equal((await report("a", { entityId: "retail" })).status, 403);
+  assert.equal((await report("a", { siteId: "offsite" })).status, 404);
+  assert.equal((await report("a", { through: "2099-07-01" })).status, 400);
+  assert.ok(seatReportCsv(company, summary.body.entries).includes('"Shared Company","2099-05-10","Head Office","0","2"'));
   const { data } = (await request("a")).body;
   assert.equal(data.events.filter(({ action }) => action === "seat-book").length, 3);
   assert.equal(data.events.filter(({ action }) => action === "seat-cancel").length, 2);

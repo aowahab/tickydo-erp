@@ -10,7 +10,7 @@ Migration 023 stores a point-in-time active staff roster after cutoff for each e
 
 | Requirements | Status | Implementation and evidence | Open work |
 | --- | --- | --- | --- |
-| A02, C02, E01, E03, E04, E05 | Verified locally in SQLite | Scoped responses and roster history, employee binding, cutoff enforcement, idempotent capture, and spreadsheet-safe CSV. Tests cover cutoff, simultaneous captures, historical attendance coverage, same-name companies in separate tenants, and historical employee details. | Historical corrections, meal claims, larger report volumes, and PostgreSQL verification |
+| A02, C02, E01, E03, E04, E05 | Verified locally in SQLite and PostgreSQL 17 | Scoped responses and roster history, employee binding, cutoff enforcement, idempotent capture, and spreadsheet-safe CSV. Tests cover cutoff, simultaneous captures, historical roster coverage, same-name companies in separate tenants, and historical employee details. | Historical corrections, meal claims, larger report volumes, and hosted acceptance |
 | E06, E07 | Verified locally | Mobile Chromium checks sample roster coverage, date range selection, employee filtering, and the downloaded CSV. | Hosted scheduling, adoption review, and production acceptance |
 
 Open **Lunch → Lunch history** in the sandbox to try fictional responses from today and yesterday. Yesterday includes sample Unanswered rows. For a private synthetic company, enable Lunch from **Module settings** and open Lunch with a company HR account. Migrations 022 and 023 are additive. Disable the scheduled job if reverting to an older application version. Use an approved database backup and restore procedure to reverse the schema.

@@ -146,7 +146,10 @@ const demoRoomBookings = [];
 const demoDesks = ["A-01", "A-02", "A-03"].map((name) => ({
   id: "sample-desk-" + name, name, company: "Delta Foods", site: "Gazipur",
 }));
-const demoSeatBookings = [{ id: "sample-seat-booking", seatId: demoDesks[1].id, company: "Delta Foods", day: today, mine: false }];
+const demoSeatBookings = [
+  { id: "sample-seat-booking", seatId: demoDesks[1].id, company: "Delta Foods", day: today, mine: false },
+  { id: "sample-seat-cancelled", seatId: demoDesks[0].id, company: "Delta Foods", day: today, mine: false, cancelled: true },
+];
 const demoLunchCutoffs = new Map();
 const demoLunchChoices = new Map();
 const demoConnectedApps = [{
@@ -1230,7 +1233,7 @@ function seatBoard(tools) {
   tools.append(el("label", "Booking date (Dhaka)", date));
 
   function sandboxBoard(name) {
-    const bookings = demoSeatBookings.filter((booking) => booking.company === name && booking.day === seatDay);
+    const bookings = demoSeatBookings.filter((booking) => booking.company === name && booking.day === seatDay && !booking.cancelled);
     const hasBooking = bookings.some(({ mine }) => mine);
     const desks = demoDesks.filter((desk) => desk.company === name).map((desk) => {
       const booking = bookings.find(({ seatId }) => seatId === desk.id);
@@ -1265,10 +1268,75 @@ function seatBoard(tools) {
       if (!desk) throw Error("Desk unavailable in this company.");
       desk.paused = action === "seat-pause";
     } else {
-      const index = demoSeatBookings.findIndex(({ id, mine }) => id === values.id && mine);
-      if (index < 0) throw Error("Booking unavailable.");
-      demoSeatBookings.splice(index, 1);
+      const booking = demoSeatBookings.find(({ id, mine, cancelled }) => id === values.id && mine && !cancelled);
+      if (!booking) throw Error("Booking unavailable.");
+      booking.cancelled = true;
     }
+  }
+
+  function sandboxReport(name, sites, { from, through, siteId }) {
+    const entries = new Map();
+    const byId = new Map(demoDesks.filter((desk) => desk.company === name).map((desk) => [desk.id, desk.site]));
+    const siteFilter = sites.find(({ id }) => id === siteId)?.name;
+    for (const { company, day, seatId, cancelled } of demoSeatBookings) {
+      if (company !== name || day < from || day > through) continue;
+      const site = byId.get(seatId);
+      if (!site || (siteFilter && site !== siteFilter)) continue;
+      const key = JSON.stringify([day, site]);
+      const entry = entries.get(key) || { day, site, reserved: 0, cancelled: 0 };
+      entry[cancelled ? "cancelled" : "reserved"]++;
+      entries.set(key, entry);
+    }
+    return [...entries.values()].sort((a, b) => b.day.localeCompare(a.day) || a.site.localeCompare(b.site));
+  }
+
+  function reportBoard(entityId, name, sites) {
+    const form = el("form");
+    form.className = "audit-filters";
+    const from = el("input");
+    const through = el("input");
+    for (const field of [from, through]) {
+      field.type = "date";
+      field.required = true;
+    }
+    from.value = today.slice(0, 7) + "-01";
+    through.value = today;
+    const site = select([["", "All sites"], ...sites.map(({ id, name }) => [id, name])]);
+    const submit = el("button", "View booking report");
+    const report = el("div");
+    form.append(el("label", "From (Dhaka)", from), el("label", "Through (Dhaka)", through), el("label", "Report site", site), submit);
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const range = { from: from.value, through: through.value, siteId: site.value || undefined };
+      if (!TickyRoomTime.dayRange(range.from, range.through, 31)) {
+        report.replaceChildren(el("p", "Choose a date range of up to 31 days (Dhaka)."));
+        return;
+      }
+      submit.disabled = true;
+      report.replaceChildren(el("p", "Loading booking report…"));
+      try {
+        const entries = token ? (await privateRequest(token, { action: "seat-report", values: { entityId, ...range } })).entries
+          : sandboxReport(name, sites, range);
+        if (!report.isConnected) return;
+        if (!entries.length) {
+          report.replaceChildren(el("p", "No booking activity for these dates and site."));
+          return;
+        }
+        const totals = entries.reduce((sum, row) => ({ reserved: sum.reserved + row.reserved, cancelled: sum.cancelled + row.cancelled }),
+          { reserved: 0, cancelled: 0 });
+        const download = btn("Download CSV", () => downloadCsv("tickyone-seat-bookings-" + range.from + "-to-" + range.through + ".csv",
+          TickyWorkspace.seatReportCsv(name, entries)));
+        report.replaceChildren(el("p", range.from + " to " + range.through),
+          box("line", el("p", "Reserved " + totals.reserved + " · Cancelled " + totals.cancelled), download),
+          table("Booking activity", ["Date", "Site", "Reserved", "Cancelled"], entries.map(({ day, site, reserved, cancelled }) =>
+            [day, site, String(reserved), String(cancelled)])));
+      } catch (error) {
+        if (report.isConnected) report.replaceChildren(el("p", error.message));
+      } finally {
+        submit.disabled = false;
+      }
+    };
+    return el("details", el("summary", "Booking report"), el("p", "Counts reservations by booking date and site."), form, report);
   }
 
   function companyBoard({ id, company: name, desks, canBook, hasBooking }) {
@@ -1279,6 +1347,7 @@ function seatBoard(tools) {
     ], (values) => change("seat-create", { ...values, company: name }))) : null;
     const summary = hasBooking ? "You have a desk for this date." : desks.filter(({ booked, paused }) => !booked && !paused).length + " available";
     return el("article", box("line", el("h2", name), add), desks.length ? el("p", summary) : null,
+      manage ? reportBoard(id, name, sites) : null,
       desks.length ? desks.map((desk) => {
         const note = desk.site + " · " + seatDay;
         const status = [desk.mine ? "Your booking" : desk.booked ? "Booked" : "", desk.paused ? "Paused" : ""]
