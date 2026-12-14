@@ -152,6 +152,15 @@ const demoSeatBookings = [
 ];
 const demoLunchCutoffs = new Map();
 const demoLunchChoices = new Map();
+const demoTickets = [{
+  id: "sample-helpdesk", company: "Delta Foods", title: "Training room display",
+  description: "The display in the training room does not detect the meeting laptop.",
+  category: "workplace", status: "open", requester: "Sample employee",
+  createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+  history: [{ seq: 1, action: "ticket-submit", actor: "Sample employee", at: new Date().toISOString() }],
+}];
+let ticketSelection = null;
+
 const demoConnectedApps = [{
   id: "sample-office", company: "Delta Foods", name: "Microsoft 365 portal", provider: "microsoft",
   audience: "all", url: "https://www.microsoft365.com/", retiredAt: null,
@@ -1481,6 +1490,148 @@ function workplaceDirectory() {
   load(0, "");
 }
 
+function helpdeskBoard() {
+  const { ticketCategories, ticketStatuses, ticketTransitions } = TickyWorkspace;
+  const isOperator = user.role === "hr" || user.role === "demo";
+  const entities = companies().filter((name) => enabled("helpdesk", name)).map((name) => ({
+    id: token ? user.entities.find((entity) => entity.name === name).id : name, name,
+  }));
+  const chosen = entities.find(({ id }) => id === ticketSelection?.entityId) || entities[0];
+  const results = el("div");
+  view.append(results);
+  if (!chosen) {
+    results.append(el("p", "Helpdesk is unavailable for this company."));
+    return;
+  }
+  const entity = select(entities.map(({ id, name }) => [id, name]), chosen.id);
+  const status = select([["", "All statuses"], ...Object.entries(ticketStatuses)]);
+  const category = select([["", "All categories"], ...Object.entries(ticketCategories)]);
+  const filters = box("audit-filters", el("label", "Ticket company", entity),
+    el("label", "Status", status), el("label", "Category", category));
+  results.before(filters);
+  let loadId = 0;
+  const dateLabel = (at) => deadlineFormat.format(new Date(at));
+  const actions = { "ticket-submit": "Submitted", "ticket-start": "Work started", "ticket-comment": "Reply",
+    "ticket-resolve": "Resolved", "ticket-reopen": "Reopened" };
+
+  function demoChange(action, values) {
+    const at = new Date().toISOString();
+    if (action === "ticket-submit") {
+      const { title, description, category } = values;
+      if (!title.trim() || title.trim().length > 120 || !description.trim() || description.trim().length > 3000) {
+        throw Error("Enter a subject up to 120 characters and a message up to 3,000 characters.");
+      }
+      demoTickets.unshift({
+        ...values, id: crypto.randomUUID(), title: title.trim(), description: description.trim(), category,
+        status: "open", requester: "Sample employee", createdAt: at, updatedAt: at,
+        history: [{ seq: 1, at, action, actor: "Sample employee" }],
+      });
+      return;
+    }
+    const ticket = demoTickets.find(({ id, company }) => id === values.id && company === values.company);
+    if (!ticket) throw Error("Ticket unavailable.");
+    if (action !== "ticket-start" && (!values.message?.trim() || values.message.trim().length > 3000)) {
+      throw Error("Enter a message of up to 3,000 characters.");
+    }
+    ticket.status = ticketTransitions[action]?.to || ticket.status;
+    ticket.updatedAt = at;
+    ticket.history.unshift({
+      seq: ticket.history.length + 1, at, action, actor: isOperator ? "Sandbox HR" : "Sample employee", message: values.message?.trim(),
+    });
+  }
+
+  function submit(action, values) {
+    return token ? save(action, values) : demoChange(action, values);
+  }
+
+  function showTicket(entry, data) {
+    const { ticket } = data;
+    const history = el("ul");
+    const older = el("div");
+    function showEvents(items) {
+      for (const { action, message, actor, at } of items) {
+        history.append(el("li", el("strong", actions[action]), el("small", " · " + actor + " · " + dateLabel(at)),
+          message ? box("notice-copy", message) : null));
+      }
+    }
+    function earlier(cursor) {
+      older.replaceChildren();
+      if (!cursor) return;
+      const load = btn("Older updates", async () => {
+        load.disabled = true;
+        try {
+          const result = await privateRequest(token, { action: "get-ticket", values: { entityId: entry.id, id: ticket.id, before: cursor } });
+          if (!history.isConnected) return;
+          showEvents(result.history);
+          earlier(result.next);
+        } catch (error) {
+          if (older.isConnected) older.append(el("p", error.message));
+          load.disabled = false;
+        }
+      });
+      older.append(load);
+    }
+    const button = (action, label, field) => btn(label, () => modal(label, field ? [["message", field, "textarea"]] : [],
+      (values) => submit(action, { ...values, company: entry.name, id: ticket.id }), ticket.title));
+    const command = [];
+    if (ticket.status !== "resolved") command.push(button("ticket-comment", "Reply", "Message"));
+    if (isOperator && ticket.status === "open") command.push(button("ticket-start", "Start work"));
+    if (isOperator && ticket.status !== "resolved") command.push(button("ticket-resolve", "Resolve ticket", "Resolution"));
+    if (ticket.status === "resolved") command.push(button("ticket-reopen", "Reopen ticket", "Reason"));
+    results.replaceChildren(el("article", box("line", el("h2", ticket.title), btn("Back to tickets", () => load())),
+      el("p", [ticketStatuses[ticket.status], ticketCategories[ticket.category], ticket.requester, dateLabel(ticket.createdAt)].join(" · ")),
+      box("notice-copy", ticket.description), box("actions", command), el("h3", "Updates"), history, older));
+    showEvents(data.history);
+    earlier(data.next);
+  }
+
+  async function openTicket(entry, id) {
+    const generation = ++loadId;
+    ticketSelection = { entityId: entry.id, id };
+    results.replaceChildren(el("p", "Loading ticket…"));
+    try {
+      const sample = !token && demoTickets.find(({ id: rowId, company }) => rowId === id && company === entry.name);
+      const data = token ? await privateRequest(token, { action: "get-ticket", values: { entityId: entry.id, id } })
+        : { ticket: sample, history: sample.history, next: null };
+      if (results.isConnected && generation === loadId) showTicket(entry, data);
+    } catch (error) {
+      if (results.isConnected && generation === loadId) results.replaceChildren(el("p", error.message), btn("Back to tickets", () => load()));
+    }
+  }
+
+  async function load(cursor) {
+    const generation = ++loadId;
+    const entry = entities.find(({ id }) => id === entity.value);
+    ticketSelection = { entityId: entry.id };
+    const newTicket = btn("New ticket", () => modal("New ticket", [
+      ["category", "Ticket category", Object.entries(ticketCategories)], ["title", "Subject"], ["description", "Description", "textarea"],
+    ], (values) => submit("ticket-submit", { ...values, company: entry.name })));
+    results.replaceChildren(el("p", "Loading tickets…"));
+    try {
+      const selected = { entityId: entry.id, status: status.value || undefined, category: category.value || undefined, cursor };
+      const data = token ? await privateRequest(token, { action: "list-tickets", values: selected }) : {
+        canSubmit: true, next: null,
+        entries: demoTickets.filter((ticket) => ticket.company === entry.name &&
+          (!selected.status || ticket.status === selected.status) && (!selected.category || ticket.category === selected.category)),
+      };
+      if (!results.isConnected || generation !== loadId) return;
+      results.replaceChildren(el("article", box("line", el("h2", entry.name), data.canSubmit ? newTicket : null),
+        data.entries.length ? data.entries.map((ticket) => box("room-card", box("line",
+          el("h3", ticket.title), btn("View ticket", () => openTicket(entry, ticket.id))),
+        el("p", [ticketStatuses[ticket.status], ticketCategories[ticket.category], isOperator ? ticket.requester : null].filter(Boolean).join(" · "))))
+          : el("p", "No tickets match."),
+        cursor || data.next ? box("actions", cursor ? btn("First tickets", () => load()) : null,
+          data.next ? btn("Next tickets", () => load(data.next)) : null) : null));
+    } catch (error) {
+      if (results.isConnected && generation === loadId) results.replaceChildren(el("p", error.message));
+    }
+  }
+
+  entity.onchange = status.onchange = category.onchange = () => load();
+  if (ticketSelection?.id && ticketSelection.entityId === chosen.id) openTicket(chosen, ticketSelection.id);
+  else load();
+}
+
 function lunchHistory(reportCompanies, currentDay, sandboxReport) {
   if (!reportCompanies.length) return null;
   const preview = el("div");
@@ -1661,7 +1812,7 @@ function render() {
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
   if (demoSettings) {
-    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory", "lunch", "seats"].includes(id))) {
+    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory", "lunch", "seats", "helpdesk"].includes(id))) {
       if (!Object.values(navigation).flat().includes(app.pages[0])) navigation.WORKSPACE.push(app.pages[0]);
     }
   }
@@ -1670,6 +1821,7 @@ function render() {
   }
   if (!Object.values(navigation).flat().includes(page)) page = tenantAdmin ? "Organization" : admin ? "Module settings" : "Apps";
   if (page !== "People & access") issuedPreview = null;
+  if (page !== "Helpdesk") ticketSelection = null;
   const nav = $("nav");
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {
@@ -1767,6 +1919,8 @@ function render() {
     lunchBoard();
   } else if (page === "Seat booking") {
     seatBoard(tools);
+  } else if (page === "Helpdesk") {
+    helpdeskBoard();
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");

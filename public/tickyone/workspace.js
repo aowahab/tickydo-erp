@@ -18,6 +18,8 @@ const TickyWorkspace = (() => {
     { id: "lunch", name: "Lunch", pages: ["Lunch"], employee: ["Lunch"], actions: ["lunch-respond"], data: [], optional: true },
     { id: "seats", name: "Seat booking", pages: ["Seat booking"], employee: ["Seat booking"],
       actions: ["seat-create", "seat-pause", "seat-resume", "seat-book", "seat-cancel"], data: [], optional: true },
+    { id: "helpdesk", name: "Helpdesk", pages: ["Helpdesk"], employee: ["Helpdesk"],
+      actions: ["ticket-submit", "ticket-start", "ticket-comment", "ticket-resolve", "ticket-reopen"], data: [], optional: true },
   ];
   const ids = APPS.map(({ id }) => id);
   const defaultIds = APPS.filter(({ optional }) => !optional).map(({ id }) => id);
@@ -34,6 +36,13 @@ const TickyWorkspace = (() => {
   ];
   const connectedProviders = { microsoft: "Microsoft 365", sap: "SAP", other: "Other" };
   const connectedAudiences = { all: "All company users", hr: "HR operators", reviewer: "Reviewers", employee: "Employees" };
+  const ticketCategories = { it: "IT and access", workplace: "Workplace", hr: "HR", other: "Other" };
+  const ticketStatuses = { open: "Open", "in-progress": "In progress", resolved: "Resolved" };
+  const ticketTransitions = {
+    "ticket-start": { from: ["open"], to: "in-progress" },
+    "ticket-resolve": { from: ["open", "in-progress"], to: "resolved" },
+    "ticket-reopen": { from: ["resolved"], to: "open" },
+  };
   function connectedUrl(input) {
     if (typeof input !== "string" || input.length > 2048 || !/^https:\/\//i.test(input.trim()) || /[\p{Cc}\\]/u.test(input)) return null;
     try {
@@ -81,6 +90,7 @@ const TickyWorkspace = (() => {
   function catalogue(role, enabled) {
     return APPS.filter(({ id }) => enabled.includes(id)).flatMap(({ id, name, pages, employee }) => {
       if (id === "lunch" && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
+      if (id === "helpdesk" && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
       const accessible = role === "employee" ? employee : pages;
       return accessible.length ? [{ id, name, pages: accessible }] : [];
     });
@@ -163,6 +173,7 @@ const TickyWorkspace = (() => {
 
   return { ids, defaultIds, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
     isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, withApprovalDeadline,
-    configurationActions, connectedProviders, connectedAudiences, connectedUrl, auditCsv, lunchCsv, lunchChoice, seatReportCsv, catalogue, project, inbox };
+    configurationActions, connectedProviders, connectedAudiences, ticketCategories, ticketStatuses, ticketTransitions,
+    connectedUrl, auditCsv, lunchCsv, lunchChoice, seatReportCsv, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

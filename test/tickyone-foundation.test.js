@@ -1,9 +1,11 @@
 "use strict";
 
-const { test } = require("node:test");
+const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const handle = require("../hr/service");
+const foundation = require("../hr/foundation/api");
+const { openPg } = require("../lib/db");
 const { database } = require("../hr/foundation/store");
 const { provision } = require("../hr/foundation/provision");
 const { queueEscalations, simulate, runCycle, recentRuns } = require("../hr/foundation/notifications");
@@ -39,9 +41,10 @@ const beta = {
   subjects: [subject("operator", "Second tenant operator", grants("hr", "shared"))],
 };
 
-const request = (letter, body = {}) => handle({
-  method: "POST", headers: { "content-type": "application/json", authorization: key(letter) }, body,
-});
+const request = (letter, body = {}, db) => {
+  const input = { method: "POST", headers: { "content-type": "application/json", authorization: key(letter) }, body };
+  return db ? foundation.handle(input, async () => db) : handle(input);
+};
 const action = (letter, revision, type, values) => request(letter, { action: type, values, revision });
 const employee = (company, name) => ({
   company, name, code: "SAMPLE-01", site: "Head Office", department: "Operations", unit: "Office",
@@ -52,6 +55,41 @@ process.env.HR_TENANT_SQLITE_FILE = ":memory:";
 delete process.env.HR_TENANT_DSN;
 delete process.env.VERCEL;
 
+const postgres = process.env.TICKYONE_TEST_POSTGRES_DSN;
+if (postgres) {
+  const schema = "tickyone_test_" + randomUUID().replaceAll("-", "");
+  let control;
+  let created = false;
+  before(async () => {
+    const dsn = new URL(postgres);
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(dsn.hostname)) throw new Error("Use a loopback PostgreSQL test server.");
+    control = openPg(postgres);
+    await control.run("CREATE SCHEMA " + schema);
+    created = true;
+    dsn.searchParams.set("options", "-csearch_path=" + schema);
+    process.env.HR_TENANT_DSN = dsn.href;
+  });
+  after(async () => {
+    if (!control) return;
+    try {
+      if (created) {
+        const db = await database().catch(() => null);
+        await db?.close();
+        await control.run("DROP SCHEMA " + schema + " CASCADE");
+      }
+    } finally {
+      await control.close();
+    }
+  });
+}
+
+function secondClient(db, context) {
+  if (db.kind !== "pg") return db;
+  const second = openPg(process.env.HR_TENANT_DSN);
+  context.after(() => second.close());
+  return second;
+}
+
 test("isolates tenants and company writes, binds identity by ID, and audits approvals", async () => {
   process.env.HR_TENANT_ACCESS = JSON.stringify(identity);
   const db = await database();
@@ -61,8 +99,9 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
-      "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports"]);
-  assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
+      "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk"]);
+  if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
+  else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
   assert.equal(initial.status, 200);
@@ -231,7 +270,7 @@ test("module administration is company-scoped, audited, and revision-checked", a
   assert.equal((await request("0")).status, 200);
 });
 
-test("decision alerts require company scope and opt-in, and simulations recheck eligibility", async () => {
+test("decision alerts require company scope and opt-in, and simulations recheck eligibility", { skip: postgres && "SQLite notification simulator" }, async () => {
   const db = await database();
   const group = {
     id: "notify", name: "Notification sample group", entities: [entity("shared", "Shared Company"), entity("other", "Other Company")],
@@ -414,7 +453,7 @@ test("approval assignments restrict inbox and writes and never override maker-ch
   assert.equal(settled.body.data.events.filter(({ action }) => action === "approval-routing").length, 3);
 });
 
-test("two-stage approvals hand work to the final reviewer without applying effects early", async () => {
+test("two-stage approvals hand work to the final reviewer without applying effects early", { skip: postgres && "SQLite notification simulator" }, async () => {
   const tenant = "two-stage";
   const company = "Shared Company";
   const db = await database();
@@ -1214,7 +1253,7 @@ test("native lunch separates no from unanswered and enforces the Dhaka cutoff an
   assert.equal(yes.status, 200);
   assert.deepEqual((await list("a")).body.companies[0].totals, { yes: 1, no: 0, unanswered: 1 });
   t.mock.timers.setTime(Date.parse("2026-12-15T05:00:00.000Z"));
-  const captures = await Promise.all([captureRosters(db, tenant), captureRosters(db, tenant)]);
+  const captures = await Promise.all([captureRosters(db, tenant), captureRosters(secondClient(db, t), tenant)]);
   assert.deepEqual(captures.flatMap(({ captured }) => captured), [{ entityId: "shared", count: 2 }]);
   assert.equal((await list("e")).body.companies[0].canRespond, false);
   assert.equal((await action("e", yes.body.revision, "lunch-respond", { ...values, choice: "no" })).status, 409);
@@ -1254,7 +1293,7 @@ test("native lunch separates no from unanswered and enforces the Dhaka cutoff an
   assert.ok(exported.includes('"Unanswered","roster"'));
 });
 
-test("seat booking scopes desks, enforces one per day, and releases cancelled desks", async () => {
+test("seat booking scopes desks, enforces one per day, and releases cancelled desks", async (t) => {
   const tenant = "seat-alpha";
   const company = "Shared Company";
   const day = "2099-05-10";
@@ -1312,7 +1351,9 @@ test("seat booking scopes desks, enforces one per day, and releases cancelled de
   assert.equal((await action("e", revision, "seat-book", { company, seatId: first.id, day, employeeId: employees[1] })).status, 403);
   assert.equal((await action("e", revision, "seat-create", { company, name: "A-03", siteId: "hq" })).status, 403);
 
-  const competing = await Promise.all([book("e"), book("f")]);
+  const competing = await Promise.all([book("e"), request("f", {
+    action: "seat-book", revision, values: { company, seatId: first.id, day },
+  }, secondClient(db, t))]);
   assert.deepEqual(competing.map(({ status }) => status).sort(), [200, 409]);
   const [winner, other] = competing[0].status === 200 ? ["e", "f"] : ["f", "e"];
   revision = competing.find(({ status }) => status === 200).body.revision;
@@ -1382,4 +1423,85 @@ test("seat booking scopes desks, enforces one per day, and releases cancelled de
   for (const action of ["seat-pause", "seat-resume"]) {
     assert.deepEqual(data.events.filter((event) => event.action === action).map(({ record }) => record), [first.id]);
   }
+});
+
+test("helpdesk protects private tickets and records the employee-to-HR workflow", async () => {
+  const tenant = "helpdesk-alpha";
+  const company = "Shared Company";
+  const modules = ["people", "audit", "helpdesk"];
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]] };
+  const db = await database();
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("helpdesk-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("e"))]: claims(tenant, "self", "employee"),
+    [digest(key("f"))]: claims(tenant, "peer", "employee"),
+  });
+  await provision(db, { tenants: [
+    group, { ...beta, id: "helpdesk-beta", entities: [{ ...beta.entities[0], modules }] },
+  ] });
+  const list = (account, values = {}) => request(account, { action: "list-tickets", values: { entityId: "shared", ...values } });
+  const detail = (account, id, values = {}) => request(account, { action: "get-ticket", values: { entityId: "shared", id, ...values } });
+  const submitted = { company, title: "Private sample access issue", category: "it", description: "Second line follows.\nSample details." };
+  assert.equal((await list("a", { entityId: "retail" })).status, 403);
+  assert.equal((await list("a", { status: ["open"] })).status, 400);
+  assert.equal((await list("c")).status, 403);
+  assert.ok(!(await request("c")).body.workspace.apps.some(({ id }) => id === "helpdesk"));
+
+  let revision = (await request("a")).body.revision;
+  for (const [key, subjectId] of [["e", "self"], ["f", "peer"]]) {
+    const hired = await action("a", revision, "staff", { ...employee(company, subjectId), code: "HELP-" + key });
+    assert.equal(hired.status, 200);
+    const person = hired.body.data.staff.find(({ name }) => name === subjectId);
+    await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+      subject(subjectId, subjectId === "self" ? "Sample requester" : "Sample colleague", [{ role: "employee", entityId: "shared", employeeId: person.id }]),
+    ] }] });
+    assert.equal((await list(key)).body.canSubmit, false);
+    assert.equal((await action(key, hired.body.revision, "ticket-submit", submitted)).status, 403);
+    const ready = await action("a", hired.body.revision, "activate", { company, id: person.id, documents: "Sample" });
+    assert.equal(ready.status, 200);
+    revision = ready.body.revision;
+  }
+
+  assert.equal((await list("e")).body.canSubmit, true);
+  assert.equal((await action("a", revision, "ticket-submit", submitted)).status, 403);
+  assert.equal((await action("e", revision, "ticket-submit", { ...submitted, description: "\u0000bad" })).status, 400);
+  const entered = await action("e", revision, "ticket-submit", submitted);
+  assert.equal(entered.status, 200);
+  revision = entered.body.revision;
+  const [ticket] = (await list("a", { category: "it", status: "open" })).body.entries;
+  assert.equal(ticket.title, submitted.title);
+  assert.ok(!Object.hasOwn(ticket, "description"));
+  assert.deepEqual((await list("f")).body.entries, []);
+  assert.deepEqual((await list("b")).body.entries, []);
+  for (const peer of ["f", "b"]) assert.equal((await detail(peer, ticket.id)).status, 404);
+  assert.equal((await detail("e", ticket.id)).body.ticket.description, submitted.description);
+
+  const update = (account, type, message) => action(account, revision, type, { company, id: ticket.id, message });
+  assert.equal((await update("f", "ticket-comment", "Sample snoop")).status, 404);
+  assert.equal((await update("e", "ticket-start")).status, 403);
+  const started = await update("a", "ticket-start");
+  assert.equal(started.status, 200);
+  revision = started.body.revision;
+  const concurrent = await Promise.all([update("e", "ticket-comment", "Still blocked"), update("a", "ticket-comment", "Checking access")]);
+  assert.deepEqual(concurrent.map(({ status }) => status).sort(), [200, 409]);
+  revision = concurrent.find(({ status }) => status === 200).body.revision;
+  assert.equal((await update("a", "ticket-resolve", "")).status, 400);
+  const resolved = await update("a", "ticket-resolve", "Sample permissions restored.");
+  assert.equal(resolved.status, 200);
+  revision = resolved.body.revision;
+  assert.equal((await update("e", "ticket-comment", "Please recheck")).status, 409);
+  assert.deepEqual((await list("e", { status: "open" })).body.entries, []);
+  assert.equal((await list("e", { status: "resolved" })).body.entries.length, 1);
+  const reopened = await update("e", "ticket-reopen", "The issue returned.");
+  assert.equal(reopened.status, 200);
+  const record = (await detail("a", ticket.id)).body;
+  assert.equal(record.ticket.status, "open");
+  assert.deepEqual(record.history.map(({ action }) => action),
+    ["ticket-reopen", "ticket-resolve", "ticket-comment", "ticket-start", "ticket-submit"]);
+  assert.deepEqual((await detail("e", ticket.id, { before: 3 })).body.history.map(({ seq }) => seq), [2, 1]);
+  assert.equal(record.history[0].message, "The issue returned.");
+  assert.equal(record.history[0].actor, "Sample requester");
+  assert.equal((await request("a")).body.data.events.filter(({ record }) => record === ticket.id).length, 5);
 });

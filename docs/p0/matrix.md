@@ -15,7 +15,7 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 |A07 Manufacturing|P6|Planned|A06|—|Trace BOM consumption to production output and quality holds|
 |A08 Sales|P6|Planned|A05–06|—|Trace field order to fulfilment, invoice and collection|
 |A09 Projects|P6|Planned|A01, A05|—|Reconcile time, approved costs, budget and billing|
-|A10 IT|P2–6|Planned|E03|—|Verify ticket escalation, SLA and controlled asset return|
+|A10 IT|P2–6|In progress|E03|[Company Helpdesk](../p2/helpdesk.md)|Verify ticket escalation, SLA and controlled asset return|
 |A11 Legal|P5|Planned|A15, E04|—|Test restricted case files, signatures and expiry reminders|
 |A12 GRC|P5|In progress|E04|H, U|Verify audit evidence integrity, risk ownership and corrective action closure|
 |A13 Welfare|P6|Planned|A01, E04|—|Restrict medical records and verify claim approvals|
@@ -24,7 +24,7 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 |A16 Board|P5|Planned|A15, E04|—|Restrict board packs and record authorised resolutions|
 |A17 ESG|P6|Planned|E05|—|Reconcile emissions factors and compliance evidence|
 |A18 Innovation|P6|Planned|A07, A15|—|Track research approvals and product revisions through launch|
-|A19 Shared services|P6|Planned|E01–03|—|Verify service routing, cross-company grants and chargebacks|
+|A19 Shared services|P2–6|In progress|E01–03|[Company Helpdesk](../p2/helpdesk.md)|Verify service routing, cross-company grants and chargebacks|
 |B01 AI|P3|In progress|B07|[Notice assistant](../p3/notice-assistant.md)|Evaluate live provider answers in Bangla and English and voice confirmation|
 |B02 Orchestration|P3–7|In progress|B07, E03|[Notice assistant](../p3/notice-assistant.md)|Verify live provider routing, broader quotas and delegated tasks|
 |B03 Cross-domain|P4–7|Planned|A01–04, B04|—|Require confirmation before cancelling seat or meal after approved leave|

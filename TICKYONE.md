@@ -29,4 +29,5 @@
 - [Company workplace directory](docs/p2/directory.md)
 - [Native lunch responses and daily roster](docs/p2/lunch.md)
 - [Native desk availability and seat booking](docs/p2/seat-booking.md)
+- [Company Helpdesk](docs/p2/helpdesk.md)
 - [Source-grounded notice assistant](docs/p3/notice-assistant.md)
