@@ -103,7 +103,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
       "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
-      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations", "040-interview-responses", "041-policy-search", "042-policy-acknowledgements"]);
+      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations", "040-interview-responses", "041-policy-search", "042-policy-acknowledgements", "043-exam-draft-usage"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -1984,6 +1984,80 @@ test("missing meal claims require a recorded Yes and keep decisions company-scop
   assert.equal((await review("a", "lunch-claim-confirm")).status, 409);
   const events = (await request("a")).body.data.events.filter(({ record }) => record === claim.id);
   assert.equal(events.length, 2);
+});
+
+test("written exam drafts send only topic settings and stay out of the question bank until submitted", async (t) => {
+  const tenant = "draft-alpha";
+  const db = await database();
+  const modules = ["exams"];
+  const operator = claims(tenant, "operator", "hr");
+  const administrator = subject("draft-admin", "Draft usage admin", [{ role: "tenant-admin" }]);
+  await provision(db, { tenants: [
+    { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]], subjects: [...alpha.subjects, administrator] },
+    { ...beta, id: "draft-beta", entities: [{ ...beta.entities[0], modules }] },
+  ] });
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: operator,
+    [digest(key("b"))]: claims("draft-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("d"))]: claims(tenant, "operator", "reviewer"),
+    [digest(key("f"))]: claims(tenant, "draft-admin", "tenant-admin"),
+  });
+  const values = { entityId: "shared", category: "Audit evidence", language: "Bangla", points: 6, useProvider: false };
+  const draft = (account, patch = {}) => request(account, { action: "exam-question-draft", values: { ...values, ...patch } });
+  const usage = () => request("f", { action: "list-ai-operations" });
+  const list = () => request("a", { action: "exam-bank-list", values: { entityId: "shared" } });
+  const before = await list();
+  assert.equal((await draft("c")).status, 403);
+  assert.equal((await draft("a", { entityId: "retail" })).status, 403);
+  assert.equal((await draft("a", { points: 0 })).status, 400);
+  const local = await draft("a");
+  assert.equal(local.status, 200);
+  assert.equal(local.body.mode, "template");
+  assert.match(local.body.question.prompt, /কাল্পনিক/);
+  assert.equal((await usage()).body.calls, 0);
+
+  for (const [name, value] of Object.entries({
+    TICKYONE_EXAM_AI_TENANT: tenant, TICKYONE_EXAM_AI_MODEL: "synthetic-draft-model", OPENAI_API_KEY: "synthetic-value",
+  })) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+  }
+  assert.equal((await draft("b", { useProvider: true })).body.providerStatus, "unavailable");
+  const { prepare, draft: generate } = require("../hr/foundation/exam-drafts");
+  const prepareMock = () => db.tx((tx) => prepare(tx, operator, [{ id: "shared", modules }], { ...values, useProvider: true }));
+  const result = await generate(await prepareMock(), db, async (url, options) => {
+    assert.equal(url, "https://api.openai.com/v1/responses");
+    const payload = JSON.parse(options.body);
+    assert.deepEqual(JSON.parse(payload.input[1].content), { category: values.category, language: "Bangla", points: 6 });
+    assert.equal(payload.store, false);
+    return { ok: true, json: async () => ({ status: "completed", output: [{ type: "message", content: [
+      { type: "output_text", text: JSON.stringify({ prompt: "কাল্পনিক ভাউচার যাচাইয়ের ধাপ লিখুন।",
+        criteria: [{ evidence: "ধাপ", points: 3 }, { evidence: "প্রমাণ", points: 3 }] }) },
+    ] }] }) };
+  });
+  assert.equal(result.mode, "model");
+  assert.equal(result.question.rubric, "3 নম্বর · ধাপ\n3 নম্বর · প্রমাণ");
+  assert.deepEqual((await list()).body.entries, before.body.entries);
+  const fallback = await generate(await prepareMock(), db, async () => ({
+    ok: true, json: async () => ({ status: "completed", output: [{ type: "message", content: [{ type: "output_text",
+      text: JSON.stringify({ prompt: "Synthetic question", criteria: [{ evidence: "Wrong total", points: 4 }] }) }] }] }),
+  }));
+  assert.deepEqual([fallback.mode, fallback.providerStatus], ["template", "fallback"]);
+  const runs = (await usage()).body;
+  assert.equal(runs.calls, 2);
+  assert.deepEqual(new Set(runs.entries.map(({ feature, sourceCount, outcome }) => [feature, sourceCount, outcome].join(":"))),
+    new Set(["exam-drafts:0:answered", "exam-drafts:0:invalid_response"]));
+
+  const initial = await request("a");
+  const submitted = await action("a", initial.body.revision, "exam-question-create", { ...result.question, company: "Shared Company" });
+  assert.equal(submitted.status, 200);
+  const [question] = (await list()).body.entries;
+  assert.equal(question.status, "pending");
+  const confirm = (account) => action(account, submitted.body.revision, "exam-question-approve", { id: question.id, company: "Shared Company" });
+  assert.equal((await confirm("d")).status, 403);
+  assert.equal((await confirm("c")).status, 200);
 });
 
 test("exam papers use moderated questions and isolate timed candidate attempts and results", async (t) => {

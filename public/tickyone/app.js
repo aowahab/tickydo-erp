@@ -1051,7 +1051,7 @@ function aiUsage() {
   form.className = "audit-filters";
   const output = el("div");
   view.append(form, output);
-  const kinds = { notices: "Notices", policies: "Policy Library" };
+  const kinds = { notices: "Notices", policies: "Policy Library", "exam-drafts": "Exam Studio" };
   const outcomes = {
     reserved: "Outcome pending", answered: "Answered", timeout: "Timed out",
     provider_error: "Provider unavailable", invalid_response: "Invalid response",

@@ -137,4 +137,4 @@ async function change(tx, claims, actor, entity, action, values) {
   entity.revision = revision;
 }
 
-module.exports = { list, scheduleList, change, companyFor, text };
+module.exports = { list, scheduleList, change, companyFor, text, questionFields };

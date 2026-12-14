@@ -30,6 +30,10 @@ async function oldFixture(file) {
       await tx.run("INSERT INTO tickyone_subject (tenant_id,id,name,enabled) VALUES ('older','operator','Original operator',1)");
       for (const sql of require("../hr/foundation/migrations/034-policy-library")) await tx.run(sql);
       await tx.run("INSERT INTO tickyone_migration (id,applied_at) VALUES ('034-policy-library','2026-01-01T00:00:00.000Z')");
+      for (const sql of require("../hr/foundation/migrations/039-ai-operations")) await tx.run(sql);
+      await tx.run("INSERT INTO tickyone_migration (id,applied_at) VALUES ('039-ai-operations','2026-01-01T00:00:00.000Z')");
+      await tx.run(`INSERT INTO tickyone_ai_operation (tenant_id,id,day,feature,source_count,started_at,outcome)
+        VALUES ('older','sample-run','2026-01-02','policies',2,'2026-01-02T00:00:00.000Z','answered')`);
       await tx.run("INSERT INTO tickyone_module_selection (tenant_id,entity_id,modules) VALUES ('older','company',?)",
         [JSON.stringify(["people", "knowledge"])]);
       await tx.run(`INSERT INTO tickyone_policy_document (tenant_id,entity_id,id,category,audience,created_by,created_at)
@@ -96,6 +100,9 @@ test("upgrading an existing P1 SQLite database preserves its records, access, an
     assert.ok(migrations.some(({ id }) => id === "040-interview-responses"));
     assert.ok(migrations.some(({ id }) => id === "041-policy-search"));
     assert.ok(migrations.some(({ id }) => id === "042-policy-acknowledgements"));
+    assert.ok(migrations.some(({ id }) => id === "043-exam-draft-usage"));
+    const aiRun = await db.get("SELECT id,feature,source_count,outcome FROM tickyone_ai_operation WHERE tenant_id='older'");
+    assert.deepEqual({ ...aiRun }, { id: "sample-run", feature: "policies", source_count: 2, outcome: "answered" });
     const queue = await db.get("SELECT kind,status,notice_id FROM tickyone_notification_outbox WHERE tenant_id='older'");
     assert.deepEqual({ ...queue }, { kind: "decision", status: "queued", notice_id: "pay:sample:Released" });
     const response = await handle({ method: "POST", headers: { authorization, "content-type": "application/json" }, body: {} });

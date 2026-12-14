@@ -46,6 +46,7 @@ const MIGRATIONS = [
   { id: "040-interview-responses", statements: require("./migrations/040-interview-responses") },
   { id: "041-policy-search", ...require("./migrations/041-policy-search") },
   { id: "042-policy-acknowledgements", statements: require("./migrations/042-policy-acknowledgements") },
+  { id: "043-exam-draft-usage", statements: require("./migrations/043-exam-draft-usage") },
 ];
 let ready;
 

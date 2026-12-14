@@ -164,6 +164,8 @@ const TickyExamStudio = (() => {
         if (tab === "bank") {
           const data = await read("exam-bank-list", { status: state.status, cursor });
           if (output.isConnected && batch === generation) bank(data, cursor);
+        } else if (tab === "draft") {
+          draftPreview(state.draft);
         } else if (tab === "papers") {
           const data = await read("exam-paper-list", { cursor });
           if (output.isConnected && batch === generation) papers(data, cursor);
@@ -180,19 +182,49 @@ const TickyExamStudio = (() => {
       }
     }
 
-    function newQuestion(kind) {
-      const common = [["category", "Category"], ["prompt", "Question", "textarea"], ["points", "Points", "number", kind === "mcq" ? 4 : 6]];
-      const fields = kind === "written" ? [...common, ["rubric", "Grading rubric", "textarea"]] : [
+    function newQuestion(kind, draft) {
+      const common = [["category", "Category", "text", draft?.category], ["prompt", "Question", "textarea", draft?.prompt],
+        ["points", "Points", "number", draft?.points ?? (kind === "mcq" ? 4 : 6)]];
+      const fields = kind === "written" ? [...common, ["rubric", "Grading rubric", "textarea", draft?.rubric]] : [
         ...common, ["option1", "Option 1"], ["option2", "Option 2"], ["option3", "Option 3", "text", "", true],
         ["option4", "Option 4", "text", "", true], ["correct", "Correct option number", "number", 1],
       ];
-      modal(kind === "mcq" ? "New multiple-choice question" : "New written question", fields, async (values) => {
+      modal(draft ? "Submit written question for review" : kind === "mcq" ? "New multiple-choice question" : "New written question", fields, async (values) => {
         const { category, prompt, points, rubric, correct } = values;
         if (kind === "mcq" && values.option4.trim() && !values.option3.trim()) throw Error("Fill Option 3 before Option 4.");
         const choices = kind === "mcq" ? [values.option1, values.option2, values.option3, values.option4].filter((value) => value.trim()) : [];
         await change("exam-question-create", { kind, category, prompt, points, rubric, correctChoice: correct - 1, choices });
-        state.status = "pending";
+        state = { companyId: company.id, status: "pending" };
       });
+    }
+
+    function startDraft() {
+      const fields = [["category", "Topic"], ["language", "Language", ["English", "Bangla"]],
+        ["points", "Points", "number", 6]];
+      if (request) fields.push(["provider", "Send the topic to the configured AI provider", "checkbox", false]);
+      modal("Draft a written question", fields, async ({ category, language, points, provider }) => {
+        if (!category.trim() || category.trim().length > 120 || !Number.isSafeInteger(points) || points < 1 || points > 100) {
+          throw Error("Enter a topic of up to 120 characters and between 1 and 100 points.");
+        }
+        const values = { category: category.trim(), language, points };
+        const draft = request ? await read("exam-question-draft", { ...values, useProvider: provider === "on" }) :
+          { mode: "template", question: examDraftTemplate(values) };
+        state = { companyId: company.id, tab: "draft", draft };
+      }, "Use a general topic. Review the question and scoring before submitting it.");
+    }
+
+    function draftPreview({ mode, question, providerStatus }) {
+      const messages = {
+        unavailable: "The AI provider is unavailable for this company. A template is ready.",
+        quota: "The daily AI allowance has been used. A template is ready.",
+        fallback: "The AI provider could not return a valid draft. A template is ready.",
+      };
+      output.replaceChildren(el("article", box("line", el("h2", mode === "model" ? "AI question draft" : "Question template"),
+        btn("Back to question bank", () => move("bank"))),
+      providerStatus ? el("p", messages[providerStatus]) : null,
+      el("p", question.category + " · " + question.points + " points"), box("notice-copy", question.prompt),
+      el("h3", "Grading rubric"), box("notice-copy", question.rubric),
+      btn("Edit and submit for review", () => newQuestion("written", question))));
     }
 
     function pager(cursor, next) {
@@ -207,6 +239,7 @@ const TickyExamStudio = (() => {
       const controls = box("actions", el("label", "Question status", status),
         operator ? btn("New MCQ", () => newQuestion("mcq")) : null,
         operator ? btn("New written question", () => newQuestion("written")) : null,
+        operator ? btn("Draft written question", startDraft) : null,
         operator ? chosen : null, operator ? clearSelected : null);
       const rows = entries.map((question) => {
         const options = question.kind === "written" ? el("p", "Rubric · " + question.rubric)
