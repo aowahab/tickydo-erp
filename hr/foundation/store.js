@@ -47,6 +47,7 @@ const MIGRATIONS = [
   { id: "041-policy-search", ...require("./migrations/041-policy-search") },
   { id: "042-policy-acknowledgements", statements: require("./migrations/042-policy-acknowledgements") },
   { id: "043-exam-draft-usage", statements: require("./migrations/043-exam-draft-usage") },
+  { id: "044-learning-hub", statements: require("./migrations/044-learning-hub") },
 ];
 let ready;
 

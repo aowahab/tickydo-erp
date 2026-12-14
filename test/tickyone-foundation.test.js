@@ -103,7 +103,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
       "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
-      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations", "040-interview-responses", "041-policy-search", "042-policy-acknowledgements", "043-exam-draft-usage"]);
+      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations", "040-interview-responses", "041-policy-search", "042-policy-acknowledgements", "043-exam-draft-usage", "044-learning-hub"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -1984,6 +1984,88 @@ test("missing meal claims require a recorded Yes and keep decisions company-scop
   assert.equal((await review("a", "lunch-claim-confirm")).status, 409);
   const events = (await request("a")).body.data.events.filter(({ record }) => record === claim.id);
   assert.equal(events.length, 2);
+});
+
+test("Learning Hub publishes immutable courses and records company-scoped employee completion", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-14T08:00:00.000Z") });
+  const tenant = "learning-alpha";
+  const company = "Shared Company";
+  const modules = ["people", "learning", "audit"];
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]] };
+  const db = await database();
+  await provision(db, { tenants: [group, { ...beta, id: "learning-beta", entities: [{ ...beta.entities[0], modules }] }] });
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("learning-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("e"))]: claims(tenant, "learner", "employee"),
+    [digest(key("f"))]: claims(tenant, "peer", "employee"),
+  });
+  let revision = (await request("a")).body.revision;
+  const change = async (name, fields) => {
+    const result = await action("a", revision, name, { company, ...fields });
+    if (result.status === 200) revision = result.body.revision;
+    return result;
+  };
+  const people = [];
+  for (const [index, subjectId] of ["learner", "peer"].entries()) {
+    const code = "LEARN-0" + (index + 1);
+    const hired = await change("staff", { ...employee(company, "Fictional " + subjectId), code });
+    assert.equal(hired.status, 200);
+    const person = hired.body.data.staff.find((entry) => entry.code === code);
+    assert.equal((await change("activate", { id: person.id, documents: "Synthetic" })).status, 200);
+    people.push(subject(subjectId, person.name, [{ role: "employee", entityId: "shared", employeeId: person.id }]));
+  }
+  await provision(db, { tenants: [{ ...group, entities: [], subjects: people }] });
+  const read = (account, name, values = {}, connection) => request(account, { action: name, values: { entityId: "shared", ...values } }, connection);
+  const content = { title: "Fictional stock handover", description: "Practice with fictional stock records.", lessons: ["Count inventory.", "Check receipts."] };
+  assert.equal((await change("course-create", { ...content, lessons: [] })).status, 400);
+  assert.equal((await change("course-create", content)).status, 200);
+  const [draft] = (await read("a", "course-list", { status: "draft" })).body.entries;
+  const id = draft.id;
+  assert.equal((await read("c", "course-list")).status, 403);
+  assert.deepEqual((await read("e", "course-list")).body.entries, []);
+  assert.equal((await read("e", "course-detail", { id })).status, 404);
+  assert.equal((await read("b", "course-detail", { id })).status, 404);
+  const assignment = { id, employeeCode: "LEARN-01", dueOn: "2026-12-15" };
+  assert.equal((await change("course-assign", assignment)).status, 409);
+  assert.equal((await change("course-edit", { ...content, id, title: "Updated fictional course" })).status, 200);
+  assert.equal((await change("course-publish", { id })).status, 200);
+  assert.equal((await change("course-edit", { ...content, id })).status, 409);
+  assert.equal((await change("course-assign", { ...assignment, dueOn: "2026-12-13" })).status, 400);
+  assert.equal((await change("course-assign", { ...assignment, employeeCode: "UNKNOWN" })).status, 404);
+  assert.equal((await change("course-assign", assignment)).status, 200);
+  const reminder = (await request("e")).body.workspace.inbox.find(({ record }) => record === id);
+  assert.deepEqual([reminder.destination, reminder.requiresAction, reminder.dueAt], ["Learning Hub", true, "2026-12-15T17:59:59.999Z"]);
+  assert.equal((await request("f")).body.workspace.inbox.some(({ record }) => record === id), false);
+  assert.equal((await action("e", revision, "inbox-read", { id: reminder.id, company })).status, 404);
+  assert.equal((await change("course-assign", assignment)).status, 409);
+  const mine = await read("e", "course-detail", { id });
+  assert.deepEqual(mine.body.course.lessons, content.lessons);
+  assert.equal(mine.body.entries, undefined);
+  assert.equal((await read("f", "course-detail", { id })).status, 404);
+  assert.equal((await read("f", "course-lesson-complete", { id, lesson: 1, employeeId: people[0].grants[0].employeeId })).status, 404);
+  assert.equal((await read("a", "course-lesson-complete", { id, lesson: 1 })).status, 403);
+  assert.equal((await read("e", "course-lesson-complete", { id, lesson: 2 })).status, 409);
+  const mark = (lesson, connection) => read("e", "course-lesson-complete", { id, lesson }, connection);
+  const [first, repeated] = await Promise.all([mark(1), mark(1, secondClient(db, t))]);
+  assert.deepEqual([first.body.completedLessons, first.body.completedAt], [1, null]);
+  assert.deepEqual(repeated.body, first.body);
+  assert.equal((await change("course-archive", { id })).status, 200);
+  assert.equal((await change("course-assign", { ...assignment, employeeCode: "LEARN-02" })).status, 409);
+  t.mock.timers.setTime(Date.parse("2026-12-16T08:00:00.000Z"));
+  assert.equal((await request("e")).body.workspace.inbox.find(({ record }) => record === id).overdue, true);
+  const completed = (await mark(2)).body;
+  assert.equal(completed.completedLessons, 2);
+  assert.equal(completed.completedAt, "2026-12-16T08:00:00.000Z");
+  assert.equal(completed.workspace.inbox.some(({ record }) => record === id), false);
+  assert.deepEqual((await mark(2)).body, completed);
+  assert.equal((await read("e", "course-list")).body.entries[0].status, "archived");
+  const roster = (await read("a", "course-detail", { id })).body;
+  assert.deepEqual(roster.totals, { assigned: 1, completed: 1 });
+  assert.deepEqual(roster.entries.map(({ employeeName, completedAt }) => [employeeName, completedAt]), [["Fictional learner", completed.completedAt]]);
+  const audit = await db.all("SELECT action FROM tickyone_audit WHERE tenant_id=? AND action LIKE 'course-%complete' ORDER BY action", [tenant]);
+  assert.deepEqual(audit.map(({ action }) => action), ["course-complete", "course-lesson-complete"]);
 });
 
 test("written exam drafts send only topic settings and stay out of the question bank until submitted", async (t) => {

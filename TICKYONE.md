@@ -40,3 +40,4 @@
 - [PostgreSQL examination load rehearsal](docs/p3/exam-load.md)
 - [Versioned policy library and cited answers](docs/p3/policy-library.md)
 - [Approved requisitions and private application tracking](docs/p3/hiring-pipeline.md)
+- [Learning Hub course catalogue, assignments and completion](docs/p3/learning-hub.md)

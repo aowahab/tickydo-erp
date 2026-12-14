@@ -30,6 +30,7 @@ const transport = require("./transport");
 const workplaceInbox = require("./workplace-inbox");
 const workplaceOverview = require("./workplace-overview");
 const examBank = require("./exam-bank");
+const learning = require("./learning");
 const examDrafts = require("./exam-drafts");
 const examAttempts = require("./exam-attempts");
 const knowledge = require("./knowledge");
@@ -327,7 +328,8 @@ async function write(tx, kind, claims, context, body) {
   if (body.action === "inbox-read") {
     if (typeof body.values.id !== "string" || body.values.id.length > 240) throw new AppError(404, "Inbox notice unavailable.");
     const items = await inboxItems(tx, claims, context, entity, Date.now());
-    const item = items.find(({ id, actions, requiresAcknowledgement }) => id === body.values.id && !actions.length && !requiresAcknowledgement);
+    const item = items.find(({ id, actions, requiresAcknowledgement, requiresAction }) =>
+      id === body.values.id && !actions.length && !requiresAcknowledgement && !requiresAction);
     if (!item) throw new AppError(404, "Inbox notice unavailable.");
     await tx.run(`INSERT INTO tickyone_inbox_read (tenant_id,entity_id,subject_id,item_id,read_at)
       VALUES (?,?,?,?,?) ON CONFLICT (tenant_id,entity_id,subject_id,item_id) DO NOTHING`,
@@ -341,6 +343,10 @@ async function write(tx, kind, claims, context, body) {
   requireRevision(body, entity);
   const onboarding = body.action === "application-onboard" ? await hiringHandoffs.prepareOnboarding(tx, kind, claims, entity, body.values) : null;
   if (onboarding) body = { ...body, action: "staff", values: onboarding.values };
+  if (workspaceApps.moduleFor(body.action) === "learning") {
+    await learning.change(tx, claims, context.actor.name, entity, body.action, body.values, contentFor(entity).staff);
+    return;
+  }
   if (workspaceApps.moduleFor(body.action) === "exams") {
     if (examAttempts.staffActions.has(body.action)) return examAttempts.change(tx, kind, claims, context.actor.name, entity, body.action, body.values);
     await examBank.change(tx, claims, context.actor.name, entity, body.action, body.values);
@@ -491,6 +497,12 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "list-trips") return transport.list(tx, claims, context.workspaces, body.values);
       if (body.action === "transport-passengers") return transport.passengers(tx, claims, context.workspaces, body.values);
       if (body.action === "workplace-overview") return workplaceOverview.summary(tx, claims, context.workspaces, body.values);
+      if (body.action === "course-list") return learning.list(tx, claims, context.workspaces, body.values);
+      if (body.action === "course-detail") return learning.detail(tx, claims, context.workspaces, body.values);
+      if (body.action === "course-lesson-complete") {
+        const progress = await learning.complete(tx, db.kind, claims, context.actor.name, context.workspaces, body.values);
+        return { ...await read(tx, claims, context), ...progress };
+      }
       if (body.action === "exam-question-draft") return examDrafts.prepare(tx, claims, context.workspaces, body.values);
       if (body.action === "exam-bank-list") return examBank.list(tx, claims, context.workspaces, body.values);
       if (body.action === "exam-paper-list") return examBank.scheduleList(tx, claims, context.workspaces, body.values);

@@ -11,6 +11,8 @@ const TickyWorkspace = (() => {
       actions: ["exam-question-create", "exam-question-approve", "exam-question-decline", "exam-question-retire", "exam-paper-schedule",
         "exam-invite", "exam-revoke", "exam-renew-code", "exam-grade", "exam-release", "exam-appeal-uphold", "exam-appeal-adjust",
         "exam-appeal-publish"], data: [], optional: true },
+    { id: "learning", name: "Learning Hub", pages: ["Learning Hub"], employee: ["Learning Hub"],
+      actions: ["course-create", "course-edit", "course-publish", "course-archive", "course-assign"], data: [], optional: true },
     { id: "attendance", name: "Attendance", pages: ["Attendance"], employee: ["Attendance"], actions: ["time"], data: ["time"] },
     { id: "leave", name: "Leave", pages: ["Leave"], employee: ["Leave"], actions: ["leave", "approve", "reject"], data: ["leave"] },
     { id: "payroll", name: "Payroll", pages: ["Payroll", "Payslips"], employee: ["Payslips"], actions: ["pay", "release"], data: ["pay"] },
@@ -122,7 +124,7 @@ const TickyWorkspace = (() => {
   function catalogue(role, enabled) {
     return APPS.filter(({ id }) => enabled.includes(id)).flatMap(({ id, name, pages, employee }) => {
       if (id === "lunch" && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
-      if (["helpdesk", "visitors", "assets", "transport"].includes(id) && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
+      if (["helpdesk", "visitors", "assets", "transport", "learning"].includes(id) && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
       const accessible = role === "employee" ? employee : pages;
       return accessible.length ? [{ id, name, pages: accessible }] : [];
     });

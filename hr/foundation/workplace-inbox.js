@@ -1,5 +1,7 @@
 "use strict";
 
+const { dayWindow } = require("../../public/tickyone/room-time");
+
 const limit = 15;
 const ownRead = (id, alias) => `NOT EXISTS (
   SELECT 1 FROM tickyone_inbox_read seen
@@ -101,6 +103,21 @@ async function policies(tx, claims, entity) {
   }));
 }
 
+async function courses(tx, claims, entity, now) {
+  const rows = await tx.all(`SELECT c.id,c.title,a.due_on AS "dueOn",a.assigned_at AS at FROM tickyone_course_assignment a
+    JOIN tickyone_course c ON c.tenant_id=a.tenant_id AND c.entity_id=a.entity_id AND c.id=a.course_id AND c.status<>'draft'
+    WHERE a.tenant_id=? AND a.entity_id=? AND a.employee_id=? AND a.completed_at IS NULL
+    ORDER BY a.due_on,c.id LIMIT ?`, [claims.tenantId, entity.id, entity.employee_id, limit]);
+  return rows.map((row) => {
+    const dueAt = new Date(Date.parse(dayWindow(row.dueOn)[1]) - 1).toISOString();
+    const overdue = Date.parse(dueAt) < now;
+    return {
+      ...notice({ ...row, notice_id: "course:" + row.id }, "learning", "Learning Hub", row.title, overdue ? "Overdue" : "Course assigned"),
+      dueAt, overdue, requiresAction: true,
+    };
+  });
+}
+
 async function inboxItems(tx, claims, entity, now) {
   if (!["hr", "employee"].includes(claims.role)) return [];
   const items = [];
@@ -112,6 +129,7 @@ async function inboxItems(tx, claims, entity, now) {
   if (entity.modules.includes("assets")) items.push(...await assets(tx, claims, entity));
   if (entity.modules.includes("transport") && claims.role === "employee") items.push(...await transport(tx, claims, entity));
   if (entity.modules.includes("knowledge") && claims.role === "employee") items.push(...await policies(tx, claims, entity));
+  if (entity.modules.includes("learning") && claims.role === "employee") items.push(...await courses(tx, claims, entity, now));
   return items.sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
 }
 

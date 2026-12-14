@@ -19,7 +19,7 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 |A11 Legal|P5|Planned|A15, E04|—|Test restricted case files, signatures and expiry reminders|
 |A12 GRC|P5|In progress|E04|H, U|Verify audit evidence integrity, risk ownership and corrective action closure|
 |A13 Welfare|P6|Planned|A01, E04|—|Restrict medical records and verify claim approvals|
-|A14 Learning and exam|P3–5|In progress|A01, B07|H, U, [Exam Studio](../p3/exam-studio.md)|Verify live AI question drafts, rubric calibration and course completion|
+|A14 Learning and exam|P3–5|In progress|A01, B07|H, U, [Exam Studio](../p3/exam-studio.md), [Learning Hub](../p3/learning-hub.md)|Verify live AI question drafts, rubric calibration, course assessments and certificates|
 |A15 Knowledge|P3|In progress|E03–05|[Policy Library, cited answers and employee acknowledgement](../p3/policy-library.md)|Verify attachments, connector permissions, retention and representative indexing|
 |A16 Board|P5|Planned|A15, E04|—|Restrict board packs and record authorised resolutions|
 |A17 ESG|P6|Planned|E05|—|Reconcile emissions factors and compliance evidence|
