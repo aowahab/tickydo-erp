@@ -3071,7 +3071,7 @@ function render() {
       request: token ? (body) => privateRequest(token, body) : null, save: token ? save : null });
   } else if (page === "Learning Hub") {
     const entities = companies().filter((name) => enabled("learning", name)).map((name) => ({
-      id: token ? user.entities.find((entity) => entity.name === name)?.id : name, name,
+      id: token ? user.entities.find((entity) => entity.name === name)?.id : name, name, examsEnabled: enabled("exams", name),
     }));
     TickyLearning.show({ view, el, box, btn, modal, select, role: user.role, entities, today,
       sampleStaff: token ? [] : db.staff, request: token ? (body) => privateRequest(token, body) : null, save: token ? save : null,

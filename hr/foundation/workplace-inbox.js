@@ -104,15 +104,20 @@ async function policies(tx, claims, entity) {
 }
 
 async function courses(tx, claims, entity, now) {
-  const rows = await tx.all(`SELECT c.id,c.title,a.due_on AS "dueOn",a.assigned_at AS at FROM tickyone_course_assignment a
+  const rows = await tx.all(`SELECT c.id,c.title,a.due_on AS "dueOn",a.assigned_at AS at,a.completed_at AS "lessonsCompleted"
+    FROM tickyone_course_assignment a
     JOIN tickyone_course c ON c.tenant_id=a.tenant_id AND c.entity_id=a.entity_id AND c.id=a.course_id AND c.status<>'draft'
-    WHERE a.tenant_id=? AND a.entity_id=? AND a.employee_id=? AND a.completed_at IS NULL
+    LEFT JOIN tickyone_course_certificate k ON k.tenant_id=a.tenant_id AND k.entity_id=a.entity_id
+      AND k.course_id=a.course_id AND k.employee_id=a.employee_id
+    WHERE a.tenant_id=? AND a.entity_id=? AND a.employee_id=?
+      AND (a.completed_at IS NULL OR (c.pass_percent IS NOT NULL AND k.id IS NULL))
     ORDER BY a.due_on,c.id LIMIT ?`, [claims.tenantId, entity.id, entity.employee_id, limit]);
   return rows.map((row) => {
     const dueAt = new Date(Date.parse(dayWindow(row.dueOn)[1]) - 1).toISOString();
     const overdue = Date.parse(dueAt) < now;
     return {
-      ...notice({ ...row, notice_id: "course:" + row.id }, "learning", "Learning Hub", row.title, overdue ? "Overdue" : "Course assigned"),
+      ...notice({ ...row, notice_id: "course:" + row.id }, "learning", "Learning Hub", row.title,
+        overdue ? "Overdue" : row.lessonsCompleted ? "Assessment required" : "Course assigned"),
       dueAt, overdue, requiresAction: true,
     };
   });

@@ -111,6 +111,7 @@ test("upgrading an existing P1 SQLite database preserves its records, access, an
     assert.ok(migrations.some(({ id }) => id === "043-exam-draft-usage"));
     assert.ok(migrations.some(({ id }) => id === "044-learning-hub"));
     assert.ok(migrations.some(({ id }) => id === "045-course-certificates"));
+    assert.ok(migrations.some(({ id }) => id === "046-course-assessments"));
     const certificates = await db.all("SELECT employee_id,course_title,completed_at FROM tickyone_course_certificate WHERE tenant_id='older'");
     assert.deepEqual(certificates.map((row) => ({ ...row })), [{
       employee_id: "staff", course_title: "Older fictional course", completed_at: "2026-01-02T00:00:00.000Z",

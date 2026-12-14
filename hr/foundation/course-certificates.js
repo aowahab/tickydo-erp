@@ -4,16 +4,19 @@ const { randomUUID } = require("node:crypto");
 const { AppError } = require("../../lib/errors");
 const { validId, safeLabel } = require("./policy");
 const { advanceCompanyRevision } = require("./store");
+const assessments = require("./course-assessments");
 
 const fields = `id,course_id AS "courseId",course_title AS title,employee_name AS "employeeName",company_name AS company,
   completed_at AS "completedAt",issued_at AS "issuedAt",revoked_at AS "revokedAt"`;
 const timePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const pageSize = 30;
 
-async function issue(tx, scope, { title, employeeName, company, at }) {
+async function issue(tx, scope, { title, employeeName, company, at, invitationId = null }) {
+  const id = randomUUID();
   await tx.run(`INSERT INTO tickyone_course_certificate
-    (tenant_id,entity_id,course_id,employee_id,id,course_title,employee_name,company_name,completed_at,issued_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?)`, [...scope, randomUUID(), title, employeeName, company, at, at]);
+    (tenant_id,entity_id,course_id,employee_id,id,course_title,employee_name,company_name,completed_at,issued_at,assessment_invitation_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`, [...scope, id, title, employeeName, company, at, at, invitationId]);
+  return id;
 }
 
 async function history(tx, claims, entity, { cursor }) {
@@ -34,11 +37,18 @@ async function history(tx, claims, entity, { cursor }) {
 async function detail(tx, claims, entity, { id }) {
   if (!validId(id)) throw new AppError(400, "Enter a valid certificate reference.");
   const own = claims.role === "employee";
-  const certificate = await tx.get(`SELECT ${fields}${own ? "" : ',revocation_reason AS "revocationReason"'}
+  const row = await tx.get(`SELECT ${fields},assessment_invitation_id,employee_id${own ? "" : ',revocation_reason AS "revocationReason"'}
     FROM tickyone_course_certificate WHERE tenant_id=? AND entity_id=? AND id=?${own ? " AND employee_id=?" : ""}`,
   [claims.tenantId, entity.id, id, ...(own ? [entity.employee_id] : [])]);
-  if (!certificate) throw new AppError(404, "Certificate unavailable.");
-  return { certificate: { ...certificate } };
+  if (!row) throw new AppError(404, "Certificate unavailable.");
+  const { assessment_invitation_id, employee_id, ...certificate } = row;
+  if (assessment_invitation_id && !certificate.revokedAt) {
+    const courseScope = [claims.tenantId, entity.id, certificate.courseId];
+    const course = await tx.get("SELECT pass_percent FROM tickyone_course WHERE tenant_id=? AND entity_id=? AND id=?", courseScope);
+    certificate.assessmentValid = Boolean(await assessments.qualifyingResult(tx, null, [...courseScope, employee_id],
+      course.pass_percent, assessment_invitation_id));
+  }
+  return { certificate };
 }
 
 async function revoke(tx, claims, actor, entity, { id, reason }) {

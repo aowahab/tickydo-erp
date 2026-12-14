@@ -103,7 +103,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
       "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
-      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations", "040-interview-responses", "041-policy-search", "042-policy-acknowledgements", "043-exam-draft-usage", "044-learning-hub", "045-course-certificates"]);
+      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations", "040-interview-responses", "041-policy-search", "042-policy-acknowledgements", "043-exam-draft-usage", "044-learning-hub", "045-course-certificates", "046-course-assessments"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -2103,6 +2103,110 @@ test("Learning Hub publishes immutable courses and records company-scoped employ
   assert.equal((await read("e", "course-history")).body.entries[0].revokedAt, completed.completedAt);
   const audit = await db.all("SELECT action FROM tickyone_audit WHERE tenant_id=? AND action LIKE 'course-%complete' ORDER BY action", [tenant]);
   assert.deepEqual(audit.map(({ action }) => action), ["course-complete", "course-lesson-complete"]);
+});
+
+test("assessed courses require lessons and a released passing Exam Studio result", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-14T10:00:00.000Z") });
+  const tenant = "assessment-alpha";
+  const company = "Shared Company";
+  const modules = ["people", "learning", "exams"];
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]],
+    subjects: [...alpha.subjects, subject("second-review", "Fictional appeals reviewer", grants("reviewer", "shared"))] };
+  const db = await database();
+  await provision(db, { tenants: [group] });
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("e"))]: claims(tenant, "learner", "employee"),
+    [digest(key("f"))]: claims(tenant, "second-review", "reviewer"),
+  });
+  let revision = (await request("a")).body.revision;
+  const change = async (name, values, account = "a") => {
+    const response = await action(account, revision, name, { company, ...values });
+    if (response.status === 200) revision = response.body.revision;
+    return response;
+  };
+  const read = (account, name, values = {}, connection) => request(account, { action: name, values: { entityId: "shared", ...values } }, connection);
+  const hired = await change("staff", { ...employee(company, "Fictional trainee"), code: "ASSESS-01" });
+  const person = hired.body.data.staff[0];
+  assert.equal((await change("activate", { id: person.id, documents: "Synthetic" })).status, 200);
+  await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+    subject("learner", person.name, [{ role: "employee", entityId: "shared", employeeId: person.id }]),
+  ] }] });
+  const draft = { title: "Sample required assessment", description: "Fictional company course.", lessons: ["Review the sample."], passPercent: 75 };
+  assert.equal((await change("course-create", { ...draft, passPercent: 101 })).status, 400);
+  assert.equal((await change("course-create", draft)).status, 200);
+  const [{ id }] = (await read("a", "course-list")).body.entries;
+  assert.equal((await change("course-publish", { id })).status, 200);
+  assert.equal((await change("course-assign", { id, employeeCode: person.code, dueOn: "2026-12-15" })).status, 200);
+  const claimCertificate = (connection) => read("e", "course-certificate-claim", { id }, connection);
+  assert.equal((await claimCertificate()).status, 409);
+  assert.equal((await read("e", "course-lesson-complete", { id, lesson: 1 })).status, 200);
+  assert.equal((await claimCertificate()).status, 409);
+  assert.equal((await read("e", "course-history")).body.entries.length, 0);
+  assert.equal((await request("e")).body.workspace.inbox.find(({ record }) => record === id).status, "Assessment required");
+
+  assert.equal((await change("exam-question-create", { category: "Audit", kind: "mcq", prompt: "Which fictional source is correct?",
+    points: 4, choices: ["Validated ledger", "Blank slip"], correctChoice: 0 })).status, 200);
+  assert.equal((await change("exam-question-create", { category: "Audit", kind: "written", prompt: "Describe the sample evidence.",
+    rubric: "Award points for checkable evidence.", points: 4 })).status, 200);
+  const questions = (await read("a", "exam-bank-list")).body.entries;
+  const written = questions.find(({ kind }) => kind === "written");
+  for (const question of questions) assert.equal((await change("exam-question-approve", { id: question.id }, "c")).status, 200);
+  for (const title of ["Sample first paper", "Sample repeat paper"]) {
+    assert.equal((await change("exam-paper-schedule", { title, opens: "2026-12-14T16:10", closes: "2026-12-14T16:30",
+      minutes: 10, questions: questions.map(({ id }) => id) })).status, 200);
+  }
+  const papers = (await read("a", "exam-paper-list")).body.entries;
+  const courseAssignment = { courseId: id, employeeId: person.id };
+  assert.equal((await change("exam-invite", { paperId: papers[0].id, roll: "INVALID", courseAssignment: { ...courseAssignment, employeeId: "missing" } })).status, 404);
+  const invites = [];
+  for (const [index, paper] of papers.entries()) {
+    const invitation = await change("exam-invite", { paperId: paper.id, roll: "COURSE-" + index, courseAssignment });
+    assert.equal(invitation.status, 200);
+    const [enrolled] = (await read("a", "exam-roster", { paperId: paper.id })).body.entries;
+    assert.equal(enrolled.candidate, person.name);
+    invites.push({ code: invitation.body.invitationCode, id: enrolled.id });
+    assert.equal((await change("exam-invite", { paperId: paper.id, roll: "DUPLICATE", courseAssignment })).status, 409);
+  }
+  const course = async () => (await read("e", "course-detail", { id })).body.course;
+  assert.ok(!(await course()).assessments.some((entry) => Object.hasOwn(entry, "score")));
+  assert.ok(!JSON.stringify(await course()).includes(invites[0].code));
+  const candidate = (code, name, values) => handle({ method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer " + code }, body: { action: "exam-candidate-" + name, values } });
+  t.mock.timers.setTime(Date.parse("2026-12-14T10:10:00.000Z"));
+  for (const [index, { code }] of invites.entries()) {
+    const started = await candidate(code, "start");
+    const entry = started.body.questions.find(({ kind }) => kind === "mcq");
+    const choice = entry.choices.indexOf(index ? "Validated ledger" : "Blank slip");
+    assert.equal((await candidate(code, "submit", { revision: 0,
+      edits: [{ id: entry.id, answer: choice }, { id: written.id, answer: "Sample evidence." }] })).status, 200);
+  }
+  assert.equal((await claimCertificate()).status, 409);
+  t.mock.timers.setTime(Date.parse("2026-12-14T10:31:00.000Z"));
+  for (const invitation of invites) assert.equal((await change("exam-grade", { id: invitation.id,
+    grades: { [written.id]: { score: 4, note: "Fictional evidence was reviewed." } } }, "c")).status, 200);
+  assert.equal((await change("exam-release", { id: invites[0].id })).status, 200);
+  assert.equal((await claimCertificate()).status, 409);
+  assert.ok((await course()).assessments.some(({ status }) => status === "Below pass mark"));
+  assert.equal((await change("exam-release", { id: invites[1].id })).status, 200);
+  assert.equal((await course()).canClaim, true);
+  const results = await Promise.all([claimCertificate(), claimCertificate(secondClient(db, t))]);
+  assert.deepEqual(results.map(({ status }) => status), [200, 200]);
+  const [result] = results;
+  assert.equal(result.body.certificateId, results[1].body.certificateId);
+  assert.ok(!result.body.workspace.inbox.some(({ record }) => record === id));
+  assert.equal((await read("e", "course-history")).body.entries.length, 1);
+  const verify = () => read("e", "course-certificate", { id: result.body.certificateId });
+  assert.equal((await verify()).body.certificate.assessmentValid, true);
+  assert.equal((await candidate(invites[1].code, "appeal", { reason: "Review the fictional evidence." })).status, 200);
+  assert.equal((await change("exam-appeal-adjust", { id: invites[1].id, note: "A source was missing.",
+    grades: { [written.id]: { score: 1, note: "Only one fictional source could be verified." } } }, "f")).status, 200);
+  assert.equal((await verify()).body.certificate.assessmentValid, true);
+  assert.equal((await change("exam-appeal-publish", { id: invites[1].id })).status, 200);
+  assert.equal((await verify()).body.certificate.assessmentValid, false);
+  assert.equal((await change("exam-revoke", { id: invites[1].id })).status, 200);
+  assert.equal((await verify()).body.certificate.assessmentValid, false);
 });
 
 test("written exam drafts send only topic settings and stay out of the question bank until submitted", async (t) => {

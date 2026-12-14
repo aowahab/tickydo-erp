@@ -509,6 +509,10 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       }
       if (body.action === "course-list") return learning.list(tx, claims, context.workspaces, body.values);
       if (body.action === "course-detail") return learning.detail(tx, claims, context.workspaces, body.values);
+      if (body.action === "course-certificate-claim") {
+        const receipt = await learning.claim(tx, db.kind, claims, context.actor.name, context.workspaces, body.values);
+        return { ...await read(tx, claims, context), ...receipt };
+      }
       if (body.action === "course-lesson-complete") {
         const progress = await learning.complete(tx, db.kind, claims, context.actor.name, context.workspaces, body.values);
         return { ...await read(tx, claims, context), ...progress };

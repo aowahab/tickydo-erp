@@ -7,6 +7,7 @@ const { advanceCompanyRevision } = require("./store");
 const { selected } = require("./modules");
 const { companyFor, text } = require("./exam-bank");
 const hiringHandoffs = require("./hiring-handoffs");
+const courseAssessments = require("./course-assessments");
 const appeals = require("./exam-appeals");
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -258,8 +259,11 @@ async function change(tx, kind, claims, actor, entity, action, values) {
     if (!paper || paper.closes_at <= at) throw new AppError(404, "An open or upcoming exam is required.");
     const roll = safeLabel(values.roll).toUpperCase();
     if (!/^[A-Z0-9][A-Z0-9_-]{0,31}$/.test(roll)) throw new AppError(400, "Use up to 32 letters, numbers, underscores or dashes for the roll.");
-    const candidate = values.applicationId === undefined ? safeLabel(values.candidate)
-      : await hiringHandoffs.inviteCandidate(tx, kind, entity, tenantId, values.applicationId);
+    if (values.applicationId !== undefined && values.courseAssignment !== undefined) throw new AppError(400, "Choose one invitation purpose.");
+    let candidate;
+    if (values.courseAssignment !== undefined) candidate = await courseAssessments.invite(tx, claims, entity, values.courseAssignment);
+    else if (values.applicationId !== undefined) candidate = await hiringHandoffs.inviteCandidate(tx, kind, entity, tenantId, values.applicationId);
+    else candidate = safeLabel(values.candidate);
     invitationCode = "exam_" + randomBytes(32).toString("hex");
     const saved = await tx.get(`INSERT INTO tickyone_exam_invitation
       (tenant_id,entity_id,id,paper_id,candidate,roll,digest,issued_by,issued_at,access_until)
@@ -267,6 +271,7 @@ async function change(tx, kind, claims, actor, entity, action, values) {
     [...scope, values.paperId, candidate, roll, digest("Bearer " + invitationCode), subjectId, at, iso(Date.parse(paper.closes_at) + 30 * 86400000)]);
     if (!saved) throw new AppError(409, "This roll is already used on the exam.");
     if (values.applicationId !== undefined) await hiringHandoffs.attachExam(tx, tenantId, entity.id, values.applicationId, values.paperId, id);
+    if (values.courseAssignment !== undefined) await courseAssessments.attach(tx, tenantId, entity.id, values.courseAssignment, values.paperId, id);
   } else {
     const invitation = validId(id) && await loadInvitation(tx, scope, kind);
     if (!invitation) throw new AppError(404, "Candidate unavailable.");
