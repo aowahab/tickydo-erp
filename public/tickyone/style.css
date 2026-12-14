@@ -322,3 +322,16 @@ output {
     border: none;
   }
 }
+.skip-link {
+  position: fixed;
+  inset: 8px auto auto 8px;
+  z-index: 5;
+  padding: 10px 14px;
+  background: white;
+  color: #11363b;
+  border-radius: 6px;
+  transform: translateY(calc(-100% - 8px));
+}
+.skip-link:focus {
+  transform: translateY(0);
+}

@@ -112,3 +112,29 @@ test("adding desk availability keeps pre-existing desks active and reservations 
     await db.close();
   }
 });
+
+test("lunch history and corrections preserve legacy responses and submitted claims", async () => {
+  const db = openSqlite(":memory:");
+  try {
+    const apply = (id) => db.exec(require("../hr/foundation/migrations/" + id));
+    await apply("001-organization");
+    await apply("019-workplace-lunch");
+    await db.run("INSERT INTO tickyone_tenant (id,name) VALUES ('sample','Sample Group')");
+    await db.run("INSERT INTO tickyone_entity (tenant_id,id,name) VALUES ('sample','company','Sample Company')");
+    await db.run("INSERT INTO tickyone_subject (tenant_id,id,name,enabled) VALUES ('sample','employee','Sample Employee',1)");
+    await db.run(`INSERT INTO tickyone_lunch_response (tenant_id,entity_id,day,employee_id,choice,actor_id,updated_at)
+      VALUES ('sample','company','2026-12-12','staff','yes','employee','2026-12-12T04:00:00.000Z')`);
+    for (const id of ["022-lunch-history", "023-lunch-rosters", "030-lunch-claims"]) await apply(id);
+    await db.run(`INSERT INTO tickyone_lunch_claim
+      (tenant_id,entity_id,id,day,employee_id,employee_snapshot,submitted_by,message,submitted_at,status)
+      VALUES ('sample','company','claim','2026-12-12','staff','{}','employee','Fictional claim','2026-12-12T05:00:00.000Z','pending')`);
+    await apply("031-lunch-corrections");
+    const answer = await db.get("SELECT choice,employee_snapshot FROM tickyone_lunch_response");
+    assert.deepEqual({ ...answer }, { choice: "yes", employee_snapshot: null });
+    const claim = await db.get("SELECT day,status FROM tickyone_lunch_claim");
+    assert.deepEqual({ ...claim }, { day: "2026-12-12", status: "pending" });
+    assert.equal(await db.get("SELECT enabled FROM tickyone_lunch_override"), null);
+  } finally {
+    await db.close();
+  }
+});

@@ -355,6 +355,7 @@ function connectLocationFields(form) {
   updateSites();
 }
 function modal(title, fields, submit, summary = "") {
+  dialog.setAttribute("aria-label", title);
   const form = el("form", el("h2", title), el("p", summary));
   const error = el("output");
   for (const [name, label, type = "text", value, optional = false] of fields) {
@@ -477,6 +478,7 @@ function go(next) {
   page = next;
   search = "";
   render();
+  view.querySelector("h1")?.focus({ preventScroll: true });
 }
 const groups = {
   GROUP: ["Overview", "Companies", "Employees", "Onboarding"],
@@ -509,6 +511,7 @@ const amount = (key, label) => [key, label, "number", 0];
 const day = (key, label) => [key, label, "date", today];
 function slip(p) {
   const s = person(p.employee);
+  dialog.setAttribute("aria-label", "Payslip for " + s.name);
   dialog.replaceChildren(
     el("h2", p.company + " · Payslip"),
     el("p", identity(s) + " · " + p.month),
@@ -1570,7 +1573,7 @@ function workplaceOverview() {
   view.append(results);
   const fields = {
     lunch: { yes: "Yes", no: "No", unanswered: "Unanswered" },
-    seats: { available: "Available", reserved: "Reserved", paused: "Paused and free" },
+    seats: { available: "Available", reserved: "Reserved", paused: "Paused and unreserved" },
     visitors: { planned: "Planned", arrived: "Checked in", departed: "Checked out" },
     helpdesk: { active: "Active", overdue: "Overdue" },
     assets: { returnRequested: "Returns requested", maintenance: "In maintenance" },
@@ -2538,10 +2541,12 @@ function render() {
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {
     if (!pages.length) continue;
-    nav.append(
-      el("small", group),
-      ...pages.map((p) => btn(p, () => go(p), page === p ? "active" : "")),
-    );
+    nav.append(el("small", group), ...pages.map((p) => {
+      const current = page === p;
+      const link = btn(p, () => go(p), current ? "active" : "");
+      if (current) link.setAttribute("aria-current", "page");
+      return link;
+    }));
   }
   nav
     .querySelector(".active")
@@ -2593,7 +2598,9 @@ function render() {
   );
   const tools = box("actions");
   if (!admin && page !== "Apps") tools.append(btn("Back to Apps", () => go("Apps")));
-  view.replaceChildren(box("line", el("h1", page), tools));
+  const heading = el("h1", page);
+  heading.tabIndex = -1;
+  view.replaceChildren(box("line", heading, tools));
   const add = (...args) => {
     if (canWrite() || (user.role === "employee" && args[1] === "leave"))
       tools.append(btn("+ " + args[0], () => edit(...args), "primary"));

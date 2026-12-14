@@ -8,6 +8,6 @@ The **Inbox** includes Helpdesk updates and due alerts for the responsible compa
 
 | Requirements | Status | Evidence | Open work |
 | --- | --- | --- | --- |
-| A03, A10, A19, C02, E01, E03, E04, E06, E07 | Verified locally on SQLite and PostgreSQL 17 | Foundation tests cover cross-tenant summaries, disabled modules, private employee updates, HR assignment-based overdue alerts, and mark read. Mobile Chromium checked grouped apps, direct Inbox navigation, company filtering, and desk totals after booking. | Representative deployment measurements, external alert delivery, and owner acceptance |
+| A03, A10, A19, C02, E01, E03, E04, E06, E07 | Verified locally on SQLite and PostgreSQL 17 | Foundation tests cover cross-tenant summaries, disabled modules, private employee updates, HR assignment-based overdue alerts, and mark read. Mobile Chromium checked grouped apps, direct Inbox navigation, company filtering, and desk totals after booking. Keyboard checks covered the workspace skip link, current page state, and focus when opening an app. | Representative deployment measurements, external alert delivery, and owner acceptance |
 
 No new schema is needed for the overview or Inbox. The overview reads existing module data. The Inbox uses the existing scoped read state.
