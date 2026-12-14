@@ -38,6 +38,7 @@ const MIGRATIONS = [
   { id: "032-exam-bank", statements: require("./migrations/032-exam-bank") },
   { id: "033-exam-attempts", statements: require("./migrations/033-exam-attempts") },
   { id: "034-policy-library", statements: require("./migrations/034-policy-library") },
+  { id: "035-hiring-intake", statements: require("./migrations/035-hiring-intake") },
 ];
 let ready;
 

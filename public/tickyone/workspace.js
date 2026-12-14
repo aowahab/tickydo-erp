@@ -3,6 +3,8 @@ const TickyWorkspace = (() => {
   const APPS = [
     { id: "people", name: "People", pages: ["Employees", "Onboarding"], employee: [], actions: ["staff", "activate"], data: [] },
     { id: "recruitment", name: "Recruitment", pages: ["Recruitment", "Examinations"], employee: [], actions: ["hire", "answer", "score"], data: ["hire"] },
+    { id: "hiring", name: "Hiring pipeline", pages: ["Hiring pipeline"], employee: [],
+      actions: ["job-propose", "job-approve", "job-decline", "job-publish", "job-close"], data: [], optional: true },
     { id: "exams", name: "Exam Studio", pages: ["Exam Studio"], employee: [],
       actions: ["exam-question-create", "exam-question-approve", "exam-question-decline", "exam-question-retire", "exam-paper-schedule",
         "exam-invite", "exam-revoke", "exam-renew-code", "exam-grade", "exam-release"], data: [], optional: true },

@@ -6,7 +6,7 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 
 |ID and domain|Phase|Status|Dependencies|Code and test evidence|Outstanding check|
 |---|---|---|---|---|---|
-|A01 People|P2–5|In progress|E01–05|H, T, [Directory](../p2/directory.md), [Two-stage approvals](../p1/two-stage-approvals.md)|Verify effective-dated transfers, reporting lines, benefits, tax, approved hiring, probation, grievances, retirement and workforce planning|
+|A01 People|P2–5|In progress|E01–05|H, T, [Directory](../p2/directory.md), [Two-stage approvals](../p1/two-stage-approvals.md), [Hiring pipeline](../p3/hiring-pipeline.md)|Verify hiring outcomes, effective-dated transfers, reporting lines, benefits, tax, probation, grievances, retirement and workforce planning|
 |A02 Facilities|P2|In progress|E03|[Meeting rooms](../p2/meeting-rooms.md), [Lunch rosters and CSV](../p2/lunch.md), [Desk reservation reports](../p2/seat-booking.md), [Visitor reception](../p2/visitors.md), [Staff transport](../p2/transport.md)|Validate representative contention, QR visitor passes, office maps, physical occupancy, and hosted lunch scheduling.|
 |A03 Workplace|P1–2|In progress|C02, E03|U, [Workspace](../p1/workspace.md), [Notices](../p2/notices.md), [Directory](../p2/directory.md), [Workplace overview and operational Inbox](../p2/workplace-overview.md)|Verify external alert delivery, tasks and workplace document access|
 |A04 Procurement|P5|Planned|A05, D02|—|Reconcile requisition, supplier approval, PO, receipt and invoice|

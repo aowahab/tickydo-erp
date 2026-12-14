@@ -2526,7 +2526,8 @@ function render() {
   if (canSetNotifications) navigation.WORKSPACE.push("Notifications");
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
-  if (!scopedApps && demoSettings && apps.some(({ id }) => id === "exams")) navigation.TALENT = [...navigation.TALENT, "Exam Studio"];
+  if (!scopedApps && demoSettings) navigation.TALENT = [...navigation.TALENT,
+    ...hrApps.filter(({ id }) => ["exams", "hiring"].includes(id)).flatMap(({ pages }) => pages)];
   if (demoSettings || (workspace && ["hr", "reviewer"].includes(user.role) && apps.some(({ id }) => id === "audit"))) {
     navigation.CONTROL = [...(navigation.CONTROL || []), "Audit history"];
   }
@@ -2540,6 +2541,7 @@ function render() {
   if (page !== "Lunch") lunchHistoryFilters = null;
   if (page !== "Exam Studio") TickyExamStudio.clear();
   if (page !== "Policy Library") TickyKnowledge.clear();
+  if (page !== "Hiring pipeline") TickyHiring.clear();
   const nav = $("nav");
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {
@@ -2989,6 +2991,13 @@ function render() {
     tools.prepend(input);
     update();
     view.append(results);
+  } else if (page === "Hiring pipeline") {
+    const entities = companies().filter((name) => enabled("hiring", name)).map((name) => {
+      const entity = token ? user.entities.find((entry) => entry.name === name) : null;
+      return { id: entity?.id || name, name, sites: entity?.sites || sandboxSites(name) };
+    });
+    TickyHiring.show({ view, el, box, btn, modal, select, role: user.role, entities, tenant: user.tenant?.id,
+      request: token ? (body) => privateRequest(token, body) : null, save: token ? save : null });
   } else if (page === "Policy Library") {
     const entities = companies().filter((name) => enabled("knowledge", name)).map((name) => ({
       id: token ? user.entities.find((entity) => entity.name === name)?.id : name, name,

@@ -103,7 +103,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
       "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
-      "032-exam-bank", "033-exam-attempts", "034-policy-library"]);
+      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -2166,4 +2166,72 @@ test("policy versions and cited answers enforce document audiences and provider 
   assert.equal((await reader("e", "policy-detail", { id: open })).status, 404);
   assert.deepEqual((await ask("e", "guest safety")).body.sources, []);
   assert.equal((await prepare(true)).provider, undefined);
+});
+
+test("approved requisitions collect scoped applications with private tracking and retry protection", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-14T04:00:00.000Z") });
+  const tenant = "hiring-alpha";
+  const company = "Shared Company";
+  const modules = ["hiring", "audit"];
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]] };
+  const db = await database();
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("hiring-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("d"))]: claims(tenant, "operator", "reviewer"),
+  });
+  await provision(db, { tenants: [group, { ...beta, id: "hiring-beta", entities: [{ ...beta.entities[0], modules }] }] });
+  const reader = (account, type, values = {}) => request(account, { action: type, values: { entityId: "shared", ...values } });
+  const careers = (type, values, tracking, connection) => {
+    const input = { method: "POST", headers: {
+      "content-type": "application/json", ...(tracking ? { authorization: "Bearer " + tracking } : {}),
+    }, body: { action: "careers-" + type, values } };
+    return connection ? foundation.handle(input, async () => connection) : handle(input);
+  };
+  let revision = (await request("a")).body.revision;
+  const change = async (account, type, values) => {
+    const result = await action(account, revision, type, { company, ...values });
+    if (result.status === 200) revision = result.body.revision;
+    return result;
+  };
+  const job = { title: "Fictional analyst", department: "Operations", siteId: "hq", headcount: 2, description: "Reconcile fictional operational records." };
+  assert.equal((await change("a", "job-propose", { ...job, headcount: 0 })).status, 400);
+  assert.equal((await change("a", "job-propose", job)).status, 200);
+  const [pending] = (await reader("a", "hiring-list")).body.entries;
+  assert.deepEqual((await careers("list", { tenant })).body.jobs, []);
+  assert.equal((await change("a", "job-publish", { id: pending.id, deadline: "2026-12-14T11:00" })).status, 409);
+  assert.equal((await change("d", "job-approve", { id: pending.id })).status, 403);
+  assert.equal((await change("c", "job-approve", { id: pending.id })).status, 200);
+  assert.equal((await change("a", "job-publish", { id: pending.id, deadline: "2026-12-14T09:00" })).status, 400);
+  assert.equal((await change("a", "job-publish", { id: pending.id, deadline: "2026-12-14T11:00" })).status, 200);
+  const [posted] = (await careers("list", { tenant })).body.jobs;
+  assert.equal(posted.title, job.title);
+  assert.ok(!Object.hasOwn(posted, "headcount"));
+  assert.ok(!Object.hasOwn(posted, "reviewNote"));
+  assert.deepEqual((await careers("list", { tenant: "hiring-beta" })).body.jobs, []);
+
+  const tracking = "app_" + "1".repeat(64);
+  const values = { tenant, jobId: pending.id, entityId: "shared", tracking,
+    applicant: "Fictional candidate", email: "Sample@Example.Invalid", statement: "Sample supporting experience." };
+  assert.equal((await careers("apply", { ...values, entityId: "retail" })).status, 404);
+  assert.equal((await careers("apply", { ...values, email: "invalid" })).status, 400);
+  const entered = await Promise.all([careers("apply", values), careers("apply", values, undefined, secondClient(db, t))]);
+  assert.deepEqual(entered.map(({ status }) => status), [200, 200]);
+  assert.deepEqual(entered[0].body, { received: true });
+  const applicationList = (await reader("a", "hiring-applications", { jobId: pending.id })).body.entries;
+  assert.equal(applicationList.length, 1);
+  const [application] = applicationList;
+  assert.equal((await reader("a", "hiring-applicant", { id: application.id })).body.email, "sample@example.invalid");
+  assert.ok(!Object.hasOwn((await reader("c", "hiring-applicant", { id: application.id })).body, "email"));
+  assert.equal((await reader("b", "hiring-applicant", { id: application.id })).status, 404);
+  assert.equal((await careers("status", undefined, "app_" + "2".repeat(64))).status, 403);
+  const receipt = await careers("status", undefined, tracking);
+  assert.deepEqual(receipt.body, { title: job.title, company, stage: "received", submittedAt: "2026-12-14T04:00:00.000Z" });
+  t.mock.timers.setTime(Date.parse("2026-12-14T05:00:00.000Z"));
+  assert.deepEqual((await careers("list", { tenant })).body.jobs, []);
+  assert.equal((await careers("apply", { ...values, tracking: "app_" + "3".repeat(64) })).status, 404);
+  assert.equal((await careers("apply", values)).status, 200);
+  assert.equal((await careers("status", undefined, tracking)).status, 200);
+  assert.equal((await change("a", "job-close", { id: pending.id })).status, 200);
 });
