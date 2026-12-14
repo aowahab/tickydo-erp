@@ -36,3 +36,4 @@
 - [Workplace overview and operational Inbox](docs/p2/workplace-overview.md)
 - [Workplace PostgreSQL load rehearsal](docs/p2/workplace-load.md)
 - [Source-grounded notice assistant](docs/p3/notice-assistant.md)
+- [Question moderation, timed exams, and result release](docs/p3/exam-studio.md)

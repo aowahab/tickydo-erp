@@ -1,0 +1,68 @@
+:root {
+  color-scheme: light;
+  --ink: #163638;
+  --muted: #47656a;
+  --line: #c6d7d6;
+  --paper: #fff;
+  --accent: #0c6458;
+  background: #eef4f3;
+  color: var(--ink);
+  font: 16px/1.5 system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .9rem max(1rem, calc((100% - 54rem) / 2));
+  background: #10393a;
+  color: var(--paper);
+}
+header a { color: inherit; font-weight: 750; }
+main { width: min(100% - 2rem, 54rem); margin: 1.5rem auto 3rem; }
+h1 { font-size: clamp(1.6rem, 5vw, 2.4rem); line-height: 1.15; }
+h1, h2 { margin: 0 0 .6rem; }
+p { margin: .5rem 0; }
+article, fieldset {
+  margin: 0 0 .85rem;
+  padding: clamp(1rem, 3vw, 1.65rem);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: .8rem;
+  min-width: 0;
+}
+fieldset { display: grid; gap: .75rem; }
+legend { padding-inline: .25rem; font-weight: 700; }
+label, textarea, input:not([type=radio]) { display: block; }
+input, textarea, button { font: inherit; }
+input:not([type=radio]), textarea {
+  width: 100%;
+  margin-top: .3rem;
+  padding: .65rem;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid #8ca9a8;
+  border-radius: .45rem;
+}
+textarea { min-height: 7rem; resize: vertical; }
+label.option { display: flex; gap: .65rem; align-items: start; padding: .4rem .15rem; }
+.option input { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); }
+p, legend, label, output { overflow-wrap: anywhere; white-space: pre-wrap; }
+button {
+  padding: .55rem .85rem;
+  border-radius: .45rem;
+  border: 1px solid var(--accent);
+  background: var(--paper);
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 650;
+}
+button.primary { color: var(--paper); background: var(--accent); }
+button:disabled { cursor: default; opacity: .55; }
+:focus-visible { outline: 3px solid #6b3393; outline-offset: 3px; }
+.actions { display: flex; gap: .6rem; flex-wrap: wrap; margin-top: 1rem; }
+.meta { color: var(--muted); }
+.timer { color: var(--accent); font-variant-numeric: tabular-nums; font-weight: 700; }
+output { display: block; margin-top: .7rem; }

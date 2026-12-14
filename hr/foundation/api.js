@@ -29,6 +29,8 @@ const assets = require("./assets");
 const transport = require("./transport");
 const workplaceInbox = require("./workplace-inbox");
 const workplaceOverview = require("./workplace-overview");
+const examBank = require("./exam-bank");
+const examAttempts = require("./exam-attempts");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -297,7 +299,7 @@ async function read(tx, claims, context) {
   return { user, revision: revisions(context.workspaces), data, workspace: { apps, inbox } };
 }
 
-async function write(tx, claims, context, body) {
+async function write(tx, kind, claims, context, body) {
   if (adminActions.includes(body.action)) {
     throw new AppError(403, "Module administration access required.");
   }
@@ -332,6 +334,11 @@ async function write(tx, claims, context, body) {
     throw new AppError(403, "App unavailable for this company.");
   }
   requireRevision(body, entity);
+  if (workspaceApps.moduleFor(body.action) === "exams") {
+    if (examAttempts.staffActions.has(body.action)) return examAttempts.change(tx, kind, claims, context.actor.name, entity, body.action, body.values);
+    await examBank.change(tx, claims, context.actor.name, entity, body.action, body.values);
+    return;
+  }
   if (workspaceApps.moduleFor(body.action) === "notices") {
     await notices.change(tx, claims, context.actor.name, entity, body.action, body.values);
     return;
@@ -416,6 +423,11 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) return response(400, { error: "Invalid request." });
   try {
+    if (examAttempts.candidateActions.has(body.action)) {
+      const db = await openDatabase();
+      const result = await db.tx((tx) => examAttempts.candidate(tx, db.kind, headers.authorization, body.action, body.values));
+      return response(200, result);
+    }
     const issuedDigest = accessKeys.issuedKeyDigest(headers.authorization);
     const configured = issuedDigest ? null : verifyKey(headers.authorization);
     const db = await openDatabase();
@@ -447,9 +459,14 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "list-trips") return transport.list(tx, claims, context.workspaces, body.values);
       if (body.action === "transport-passengers") return transport.passengers(tx, claims, context.workspaces, body.values);
       if (body.action === "workplace-overview") return workplaceOverview.summary(tx, claims, context.workspaces, body.values);
+      if (body.action === "exam-bank-list") return examBank.list(tx, claims, context.workspaces, body.values);
+      if (body.action === "exam-paper-list") return examBank.scheduleList(tx, claims, context.workspaces, body.values);
+      if (body.action === "exam-roster") return examAttempts.roster(tx, claims, context.workspaces, body.values);
+      if (body.action === "exam-review") return examAttempts.reviewDetail(tx, db.kind, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
-      if (body.action) await write(tx, claims, context, body);
-      return read(tx, claims, context);
+      const change = body.action ? await write(tx, db.kind, claims, context, body) : undefined;
+      const workspace = await read(tx, claims, context);
+      return change ? { ...workspace, ...change } : workspace;
     });
     return response(200, body.action === "ask-notices" ? await noticeAssistant.answer(result) : result);
   } catch (error) {

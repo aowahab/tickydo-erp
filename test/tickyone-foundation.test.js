@@ -101,7 +101,8 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
-      "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections"]);
+      "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
+      "032-exam-bank", "033-exam-attempts"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -1956,4 +1957,113 @@ test("missing meal claims require a recorded Yes and keep decisions company-scop
   assert.equal((await review("a", "lunch-claim-confirm")).status, 409);
   const events = (await request("a")).body.data.events.filter(({ record }) => record === claim.id);
   assert.equal(events.length, 2);
+});
+
+test("exam papers use moderated questions and isolate timed candidate attempts and results", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-14T05:00:00.000Z") });
+  const tenant = "exam-alpha";
+  const company = "Shared Company";
+  const modules = ["audit", "exams"];
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]] };
+  const db = await database();
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("exam-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("d"))]: claims(tenant, "operator", "reviewer"),
+  });
+  await provision(db, { tenants: [group, { ...beta, id: "exam-beta", entities: [{ ...beta.entities[0], modules }] }] });
+  const reader = (account, action, values = {}) => request(account, { action, values: { entityId: "shared", ...values } });
+  let revision = (await request("a")).body.revision;
+  const change = async (account, name, values, updateRevision = true) => {
+    const result = await action(account, revision, name, { company, ...values });
+    if (result.status === 200 && updateRevision) revision = result.body.revision;
+    return result;
+  };
+  const mcq = { category: "Audit", kind: "mcq", prompt: "Which record supports the balance?", points: 4,
+    choices: ["Supporting ledger", "Cover page"], correctChoice: 0 };
+  const written = { category: "Audit", kind: "written", prompt: "Explain how you would reconcile two totals.", points: 6,
+    rubric: "Allocate points for a checkable method, supporting evidence and a conclusion." };
+  assert.equal((await reader("a", "exam-bank-list", { entityId: "retail" })).status, 403);
+  assert.equal((await change("a", "exam-question-create", { ...mcq, choices: ["A", "a"] })).status, 400);
+  assert.equal((await change("a", "exam-question-create", mcq)).status, 200);
+  assert.equal((await change("a", "exam-question-create", written)).status, 200);
+  const questions = (await reader("a", "exam-bank-list")).body.entries;
+  const ids = questions.map(({ id }) => id);
+  assert.deepEqual((await reader("b", "exam-bank-list")).body.entries, []);
+  const paper = { title: "Fictional audit exam", opens: "2026-12-14T11:10", closes: "2026-12-14T11:40", minutes: 15, questions: ids };
+  assert.equal((await change("a", "exam-paper-schedule", paper)).status, 409);
+  assert.equal((await change("d", "exam-question-approve", { id: ids[0] })).status, 403);
+  for (const id of ids) assert.equal((await change("c", "exam-question-approve", { id })).status, 200);
+  assert.equal((await change("a", "exam-paper-schedule", paper)).status, 200);
+  assert.equal((await change("a", "exam-question-retire", { id: ids[0] })).status, 200);
+  const [scheduled] = (await reader("a", "exam-paper-list")).body.entries;
+  assert.equal(scheduled.questions, 2);
+  assert.equal((await change("a", "exam-paper-schedule", paper)).status, 409);
+  const invite = (roll, candidate) => change("a", "exam-invite", { paperId: scheduled.id, candidate, roll });
+  const first = await invite("SAMPLE-1", "Fictional candidate one");
+  const second = await invite("SAMPLE-2", "Fictional candidate two");
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.match(first.body.invitationCode, /^exam_[a-f0-9]{64}$/);
+  assert.equal((await invite("sample-1", "Duplicate roll")).status, 409);
+  const roster = (await reader("a", "exam-roster", { paperId: scheduled.id })).body.entries;
+  assert.equal(roster.length, 2);
+  assert.ok(!JSON.stringify(roster).includes(first.body.invitationCode));
+  assert.equal((await reader("b", "exam-roster", { paperId: scheduled.id })).status, 404);
+  const candidate = (code, action = "exam-candidate-status", values, db = undefined) => {
+    const input = { method: "POST", headers: { authorization: "Bearer " + code, "content-type": "application/json" }, body: { action, values } };
+    return db ? foundation.handle(input, async () => db) : handle(input);
+  };
+  const code = first.body.invitationCode;
+  const secondCode = second.body.invitationCode;
+  assert.equal((await candidate(code)).body.state, "waiting");
+  assert.equal((await candidate(code, "exam-candidate-start")).status, 409);
+  assert.equal((await candidate(code, "exam-bank-list", { entityId: "shared" })).status, 403);
+  assert.equal((await request("a", { action: "exam-candidate-status" })).status, 403);
+  t.mock.timers.setTime(Date.parse("2026-12-14T05:10:00.000Z"));
+  const starts = await Promise.all([candidate(code, "exam-candidate-start"),
+    candidate(code, "exam-candidate-start", undefined, secondClient(db, t))]);
+  assert.deepEqual(starts.map(({ status }) => status), [200, 200]);
+  const started = starts[0].body;
+  assert.deepEqual(starts[1].body.questions, started.questions);
+  assert.equal(started.deadlineAt, "2026-12-14T05:25:00.000Z");
+  assert.ok(!JSON.stringify(started).includes(written.rubric));
+  assert.ok(started.questions.every((question) => !Object.hasOwn(question, "correctChoice")));
+  const multiple = started.questions.find(({ kind }) => kind === "mcq");
+  const essay = started.questions.find(({ kind }) => kind === "written");
+  const edits = [{ id: multiple.id, answer: multiple.choices.indexOf("Supporting ledger") }, { id: essay.id, answer: "Synthetic explanation." }];
+  const saved = await candidate(code, "exam-candidate-save", { revision: 0, edits });
+  assert.equal(saved.body.revision, 1);
+  assert.equal((await candidate(code, "exam-candidate-save", { revision: 0, edits })).status, 409);
+  assert.equal((await candidate(secondCode)).body.state, "ready");
+  const secondStarted = await candidate(secondCode, "exam-candidate-start");
+  assert.ok(secondStarted.body.questions.every(({ answer }) => answer === null));
+  const replacement = await change("a", "exam-renew-code", { id: roster[1].id });
+  assert.equal(replacement.status, 200);
+  assert.equal((await candidate(secondCode)).status, 403);
+  assert.equal((await candidate(replacement.body.invitationCode)).body.state, "working");
+  const submitted = await candidate(code, "exam-candidate-submit", { revision: 1, edits: [] });
+  assert.equal(submitted.body.state, "submitted");
+  assert.equal(submitted.body.result, undefined);
+  assert.equal((await candidate(code, "exam-candidate-submit", { revision: 1, edits })).body.submittedAt, submitted.body.submittedAt);
+  const review = (await reader("c", "exam-review", { id: roster[0].id })).body;
+  assert.equal(review.mcqPoints, 4);
+  assert.equal(review.written[0].answer, "Synthetic explanation.");
+  const grades = { [essay.id]: { score: 5, note: "A reproducible check and reasoned conclusion." } };
+  assert.equal((await change("d", "exam-grade", { id: roster[0].id, grades })).status, 403);
+  assert.equal((await change("c", "exam-grade", { id: roster[0].id, grades })).status, 200);
+  assert.equal((await change("a", "exam-release", { id: roster[0].id })).status, 409);
+  t.mock.timers.setTime(Date.parse("2026-12-14T05:27:00.000Z"));
+  const expired = await candidate(replacement.body.invitationCode, "exam-candidate-save", { revision: 0, edits });
+  assert.equal(expired.body.submittedByTimer, true);
+  assert.equal(expired.body.submittedAt, "2026-12-14T05:25:00.000Z");
+  assert.equal(expired.body.saved, false);
+  t.mock.timers.setTime(Date.parse("2026-12-14T05:41:00.000Z"));
+  assert.equal((await change("a", "exam-release", { id: roster[0].id })).status, 200);
+  const released = (await candidate(code)).body;
+  assert.deepEqual([released.result.score, released.result.maxPoints], [9, 10]);
+  assert.equal(released.questions, undefined);
+  assert.equal((await change("a", "exam-revoke", { id: roster[1].id })).status, 200);
+  assert.equal((await candidate(replacement.body.invitationCode)).status, 403);
 });

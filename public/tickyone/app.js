@@ -2526,6 +2526,7 @@ function render() {
   if (canSetNotifications) navigation.WORKSPACE.push("Notifications");
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
+  if (!scopedApps && demoSettings && apps.some(({ id }) => id === "exams")) navigation.TALENT = [...navigation.TALENT, "Exam Studio"];
   if (demoSettings || (workspace && ["hr", "reviewer"].includes(user.role) && apps.some(({ id }) => id === "audit"))) {
     navigation.CONTROL = [...(navigation.CONTROL || []), "Audit history"];
   }
@@ -2537,6 +2538,7 @@ function render() {
   if (page !== "Transport") tripFilters = null;
   if (page !== "Lunch") lunchClaimFilters = null;
   if (page !== "Lunch") lunchHistoryFilters = null;
+  if (page !== "Exam Studio") TickyExamStudio.clear();
   const nav = $("nav");
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {
@@ -2986,6 +2988,12 @@ function render() {
     tools.prepend(input);
     update();
     view.append(results);
+  } else if (page === "Exam Studio") {
+    const entities = companies().filter((name) => enabled("exams", name)).map((name) => ({
+      id: token ? user.entities.find((entity) => entity.name === name)?.id : name, name,
+    }));
+    TickyExamStudio.show({ view, el, box, btn, modal, select, role: user.role, entities,
+      request: token ? (body) => privateRequest(token, body) : null, save: token ? save : null });
   } else if (["Recruitment", "Examinations"].includes(page)) {
     if (page === "Recruitment")
       add("Candidate", "hire", [...names, ["question", "Written question"]]);
