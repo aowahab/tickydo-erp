@@ -1084,7 +1084,7 @@ test("connected app links require HTTPS and respect company and audience permiss
     ["connected-app-add", "connected-app-edit", "connected-app-retire"]);
 });
 
-test("notice answers use current scoped sources and only approved excerpts reach the mocked model", async () => {
+test("notice answers use current scoped sources and only approved excerpts reach the mocked model", async (t) => {
   const tenant = "knowledge-alpha";
   const db = await database();
   const admin = subject("ai-admin", "Sample AI administrator", [{ role: "tenant-admin" }]);
@@ -1135,7 +1135,7 @@ test("notice answers use current scoped sources and only approved excerpts reach
     process.env.TICKYONE_NOTICE_AI_TENANT = tenant;
     const workspace = [{ id: "shared", name: company, modules: ["notices"] }];
     const actor = claims(tenant, "review", "reviewer");
-    const prepare = (optIn) => db.tx((tx) => noticeAssistant.prepare(tx, actor, workspace, { ...query, useProvider: optIn }));
+    const prepare = (optIn, connection = db) => connection.tx((tx) => noticeAssistant.prepare(tx, actor, workspace, { ...query, useProvider: optIn }));
     assert.equal((await prepare(false)).provider, undefined);
     const prepared = await prepare(true);
     const response = await noticeAssistant.answer(prepared, db, async (url, options) => {
@@ -1173,10 +1173,11 @@ test("notice answers use current scoped sources and only approved excerpts reach
     const secondPage = (await usage("d", { day: firstPage.day, cursor: firstPage.next })).body;
     assert.equal(secondPage.entries.length, 2);
     assert.equal(new Set([...firstPage.entries, ...secondPage.entries].map(({ id }) => id)).size, 17);
-    await db.run("UPDATE tickyone_ai_meter SET calls=25 WHERE tenant_id=?", [tenant]);
-    const exhausted = await prepare(true);
-    assert.equal(exhausted.allowanceExhausted, true);
-    assert.equal(exhausted.provider, undefined);
+    await db.run("UPDATE tickyone_ai_meter SET calls=24 WHERE tenant_id=?", [tenant]);
+    const attempts = await Promise.all([prepare(true), prepare(true, secondClient(db, t))]);
+    assert.equal(attempts.filter(({ provider }) => Boolean(provider)).length, 1);
+    assert.equal(attempts.filter(({ allowanceExhausted }) => allowanceExhausted).length, 1);
+    assert.equal((await usage("d")).body.calls, 25);
   } finally {
     for (const name of variables) {
       if (previous[name] === undefined) delete process.env[name];
@@ -2061,9 +2062,11 @@ test("exam papers use moderated questions and isolate timed candidate attempts a
   const multiple = started.questions.find(({ kind }) => kind === "mcq");
   const essay = started.questions.find(({ kind }) => kind === "written");
   const edits = [{ id: multiple.id, answer: multiple.choices.indexOf("Supporting ledger") }, { id: essay.id, answer: "Synthetic explanation." }];
-  const saved = await candidate(code, "exam-candidate-save", { revision: 0, edits });
-  assert.equal(saved.body.revision, 1);
-  assert.equal((await candidate(code, "exam-candidate-save", { revision: 0, edits })).status, 409);
+  const saves = await Promise.all([candidate(code, "exam-candidate-save", { revision: 0, edits }),
+    candidate(code, "exam-candidate-save", { revision: 0, edits }, secondClient(db, t))]);
+  assert.deepEqual(saves.map(({ status }) => status).sort(), [200, 409]);
+  assert.equal(saves.find(({ status }) => status === 200).body.revision, 1);
+  assert.equal((await candidate(code)).body.revision, 1);
   assert.equal((await candidate(secondCode)).body.state, "ready");
   const secondStarted = await candidate(secondCode, "exam-candidate-start");
   assert.ok(secondStarted.body.questions.every(({ answer }) => answer === null));
