@@ -167,6 +167,15 @@ const demoVisits = [{
   host: "Sample host", purpose: "Supplier introduction", reference: "5A6B7C8D1234ABCD", day: today, status: "planned",
 }];
 let visitFilters = null;
+const demoAssets = [
+  { id: "sample-asset-laptop", company: "Delta Foods", site: "Gazipur", tag: "DF-LAP-01", name: "Sample laptop",
+    category: "laptop", state: "available", history: [] },
+  { id: "sample-asset-monitor", company: "Delta Foods", site: "Gazipur", tag: "DF-MON-01", name: "Sample monitor",
+    category: "monitor", state: "available", history: [{
+      assignedAt: new Date().toISOString(), employee: { code: "SAMPLE", name: "Sample employee" },
+    }] },
+];
+let assetFilters = null;
 
 const demoConnectedApps = [{
   id: "sample-office", company: "Delta Foods", name: "Microsoft 365 portal", provider: "microsoft",
@@ -1510,6 +1519,154 @@ function workplaceDirectory() {
   load(0, "");
 }
 
+function assetBoard() {
+  const { assetCategories, assetStates, assetConditions, assetTag } = TickyWorkspace;
+  const operator = ["hr", "demo"].includes(user.role);
+  const entities = companies().filter((name) => enabled("assets", name)).map((name) => ({
+    id: token ? user.entities.find((entity) => entity.name === name).id : name, name,
+  }));
+  const chosen = entities.find(({ id }) => id === assetFilters?.entityId) || entities[0];
+  const results = el("div");
+  view.append(results);
+  if (!chosen) {
+    results.append(el("p", "Assets are unavailable for this company."));
+    return;
+  }
+  const initial = assetFilters?.entityId === chosen.id ? assetFilters : { entityId: chosen.id };
+  const form = el("form");
+  form.className = "audit-filters";
+  const entity = select(entities.map(({ id, name }) => [id, name]), chosen.id);
+  const statuses = Object.entries(assetStates).filter(([status]) => operator ? status !== "returned" : ["assigned", "returned"].includes(status));
+  const state = select([["", "All statuses"], ...statuses], initial.state || "");
+  const tag = el("input");
+  tag.type = "search";
+  tag.value = initial.tag || "";
+  form.append(el("label", "Asset company", entity), el("label", "Asset status", state), el("label", "Filter by tag", tag),
+    el("button", "Find assets"));
+  results.before(form);
+  let generation = 0;
+
+  function change(action, values) {
+    if (token) return save(action, values);
+    const at = new Date().toISOString();
+    if (action === "asset-register") {
+      const name = values.name.trim();
+      const tag = assetTag(values.tag);
+      const site = sandboxSites(values.company).find(({ id }) => id === values.siteId);
+      if (!tag || !name || name.length > 120 || !site) throw Error("Enter a valid asset tag, name and site.");
+      if (demoAssets.some((asset) => asset.company === values.company && asset.tag === tag)) throw Error("This asset tag already exists.");
+      demoAssets.push({ ...values, id: crypto.randomUUID(), tag, name, site: site.name, state: "available", history: [] });
+      return;
+    }
+    const asset = demoAssets.find(({ id, company }) => id === values.id && company === values.company);
+    if (!asset) throw Error("Asset unavailable.");
+    const current = asset.history[0];
+    if (action === "asset-allocate") {
+      const code = values.employeeCode.trim().toUpperCase();
+      const person = db.staff.find((person) => person.company === values.company && person.code === code && person.status === "Active");
+      if (!person) throw Error("Active employee unavailable in this company.");
+      asset.history.unshift({ employee: { code: person.code, name: person.name }, assignedAt: at });
+    } else if (action === "asset-acknowledge") current.acknowledgedAt = at;
+    else if (action === "asset-request-return") current.returnRequestedAt = at;
+    else if (action === "asset-return") {
+      Object.assign(current, { returnedAt: at, condition: values.condition });
+      asset.state = values.condition === "good" ? "available" : "maintenance";
+    } else asset.state = action === "asset-retire" ? "retired" : "available";
+  }
+
+  function summary(item) {
+    return el("p", [
+      item.employee ? item.employee.code + " · " + item.employee.name : null,
+      item.assignedAt ? "Assigned " + deadlineFormat.format(new Date(item.assignedAt)) : null,
+      item.acknowledgedAt ? "Receipt confirmed" : null,
+      item.returnRequestedAt ? "Return requested" : null,
+      item.returnedAt ? "Returned " + deadlineFormat.format(new Date(item.returnedAt)) : null,
+      item.condition ? assetConditions[item.condition] : null,
+    ].filter(Boolean).join(" · "));
+  }
+
+  async function history(entry, asset, cursor) {
+    const batch = ++generation;
+    results.replaceChildren(el("p", "Loading asset history…"));
+    try {
+      const data = token ? await privateRequest(token, { action: "asset-history", values: { entityId: entry.id, id: asset.id, cursor } })
+        : { asset, entries: demoAssets.find(({ id }) => id === asset.id).history, next: null };
+      if (!results.isConnected || batch !== generation) return;
+      results.replaceChildren(el("article", box("line", el("h2", data.asset.tag + " · " + data.asset.name),
+        btn("Back to assets", () => load())),
+      data.entries.length ? el("ul", data.entries.map((row) => el("li", summary(row)))) : el("p", "No allocations recorded."),
+      cursor || data.next ? box("actions", cursor ? btn("First allocations", () => history(entry, asset)) : null,
+        data.next ? btn("Next allocations", () => history(entry, asset, data.next)) : null) : null));
+    } catch (error) {
+      if (results.isConnected && batch === generation) results.replaceChildren(el("p", error.message), btn("Back to assets", () => load()));
+    }
+  }
+
+  function card(entry, asset) {
+    const modify = (action, title, fields = [], detail = "") => btn(title, () => modal(title, fields,
+      (values) => change(action, { ...values, id: asset.id, company: entry.name }), asset.tag + (detail ? " · " + detail : "")));
+    const actions = [btn("Allocation history", () => history(entry, asset))];
+    const assigned = asset.state === "assigned";
+    const demoEmployeeCode = !token && db.staff.find((person) => person.company === entry.name && person.status === "Active")?.code;
+    if (operator && asset.state === "available") actions.push(modify("asset-allocate", "Assign asset",
+      [["employeeCode", "Employee code", "text", demoEmployeeCode || ""]]));
+    if (operator && assigned) actions.push(modify("asset-return", "Record return", [["condition", "Return condition", Object.entries(assetConditions)]]));
+    if (operator && asset.state === "maintenance") actions.push(modify("asset-ready", "Mark available"));
+    if (operator && ["available", "maintenance"].includes(asset.state)) actions.push(modify("asset-retire", "Retire asset", [], "Removes the asset from future allocation."));
+    if ((!operator || user.role === "demo") && assigned && !asset.acknowledgedAt) actions.push(modify("asset-acknowledge", "Confirm receipt"));
+    if ((!operator || user.role === "demo") && assigned && !asset.returnRequestedAt) actions.push(modify("asset-request-return", "Request return"));
+    return box("room-card", box("line", el("h3", asset.tag + " · " + asset.name), el("strong", assetStates[asset.state])),
+      el("p", assetCategories[asset.category] + " · " + asset.site), asset.employee ? summary(asset) : null, box("actions", actions));
+  }
+
+  async function load(after) {
+    const batch = ++generation;
+    const entry = entities.find(({ id }) => id === entity.value);
+    const filters = { entityId: entry.id, state: state.value || undefined, tag: tag.value.trim() || undefined };
+    assetFilters = filters;
+    if (filters.tag && !assetTag(filters.tag)) {
+      results.replaceChildren(el("p", "Use letters, numbers, dashes or underscores to find an asset tag."));
+      return;
+    }
+    results.replaceChildren(el("p", "Loading assets…"));
+    try {
+      const entries = token ? await privateRequest(token, { action: "list-assets", values: { ...filters, after } }) : {
+        next: null, entries: demoAssets.filter((asset) => asset.company === entry.name && (!filters.tag || asset.tag.startsWith(assetTag(filters.tag))))
+          .sort((a, b) => a.tag.localeCompare(b.tag))
+          .map((asset) => {
+            const active = asset.history[0] && !asset.history[0].returnedAt ? asset.history[0] : null;
+            return { ...asset, ...active, state: active ? "assigned" : asset.state };
+          }).filter((asset) => !filters.state || asset.state === filters.state),
+      };
+      if (!results.isConnected || batch !== generation) return;
+      const sites = token ? user.entities.find(({ id }) => id === entry.id).sites : sandboxSites(entry.name);
+      const register = operator && sites.length ? btn("Register asset", () => modal("Register asset", [
+        ["tag", "Asset tag"], ["name", "Asset name"], ["category", "Asset category", Object.entries(assetCategories)],
+        ["siteId", "Site", sites.map(({ id, name }) => [id, name])],
+      ], async (values) => {
+        await change("asset-register", { ...values, company: entry.name });
+        assetFilters = { entityId: entry.id, tag: assetTag(values.tag) };
+      })) : null;
+      results.replaceChildren(el("article", box("line", el("h2", entry.name), register),
+        entries.entries.length ? entries.entries.map((asset) => card(entry, asset)) : el("p", "No assets match."),
+        after || entries.next ? box("actions", after ? btn("First assets", () => load()) : null,
+          entries.next ? btn("Next assets", () => load(entries.next)) : null) : null));
+    } catch (error) {
+      if (results.isConnected && batch === generation) results.replaceChildren(el("p", error.message));
+    }
+  }
+
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    load();
+  };
+  entity.onchange = () => {
+    tag.value = "";
+    load();
+  };
+  load();
+}
+
 function visitorsBoard() {
   const receptionist = ["hr", "demo"].includes(user.role);
   const entities = companies().filter((name) => enabled("visitors", name)).map((name) => ({
@@ -1983,7 +2140,7 @@ function render() {
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
   if (demoSettings) {
-    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory", "lunch", "seats", "helpdesk", "visitors"].includes(id))) {
+    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory", "lunch", "seats", "helpdesk", "visitors", "assets"].includes(id))) {
       if (!Object.values(navigation).flat().includes(app.pages[0])) navigation.WORKSPACE.push(app.pages[0]);
     }
   }
@@ -1994,6 +2151,7 @@ function render() {
   if (page !== "People & access") issuedPreview = null;
   if (page !== "Helpdesk") ticketSelection = null;
   if (page !== "Visitors") visitFilters = null;
+  if (page !== "Assets") assetFilters = null;
   const nav = $("nav");
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {
@@ -2095,6 +2253,8 @@ function render() {
     helpdeskBoard();
   } else if (page === "Visitors") {
     visitorsBoard();
+  } else if (page === "Assets") {
+    assetBoard();
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");

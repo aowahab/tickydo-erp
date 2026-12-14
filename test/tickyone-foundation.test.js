@@ -100,7 +100,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
-      "026-helpdesk-ownership", "027-visitors"]);
+      "026-helpdesk-ownership", "027-visitors", "028-assets"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -1632,4 +1632,101 @@ test("visitor scheduling scopes guest records and enforces reception transitions
     ["checked-out", "2026-12-15T00:00:00.000Z", "2026-12-16T00:00:00.000Z"]);
   const audit = (await request("a")).body.data.events.filter(({ record }) => record === visit.id).map(({ action }) => action);
   assert.deepEqual(audit.sort(), ["visit-check-in", "visit-check-out", "visit-create"]);
+});
+
+test("assets enforce company allocation, employee receipt, and maintenance before reuse", async (t) => {
+  const tenant = "asset-alpha";
+  const company = "Shared Company";
+  const modules = ["people", "audit", "assets"];
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]] };
+  const db = await database();
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("asset-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("e"))]: claims(tenant, "self", "employee"),
+    [digest(key("f"))]: claims(tenant, "peer", "employee"),
+  });
+  await provision(db, { tenants: [group, { ...beta, id: "asset-beta", entities: [{ ...beta.entities[0], modules }] }] });
+  const list = (account, values = {}) => request(account, { action: "list-assets", values: { entityId: "shared", ...values } });
+  const history = (account, id) => request(account, { action: "asset-history", values: { entityId: "shared", id } });
+  assert.equal((await list("c")).status, 403);
+  assert.equal((await list("a", { entityId: "retail" })).status, 403);
+
+  let revision = (await request("a")).body.revision;
+  for (const [account, subjectId] of [["e", "self"], ["f", "peer"]]) {
+    const hired = await action("a", revision, "staff", { ...employee(company, subjectId), code: "ASSET-" + account });
+    assert.equal(hired.status, 200);
+    const person = hired.body.data.staff.find(({ name }) => name === subjectId);
+    await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+      subject(subjectId, "Sample asset user " + account, [{ role: "employee", entityId: "shared", employeeId: person.id }]),
+    ] }] });
+    const ready = await action("a", hired.body.revision, "activate", { company, id: person.id, documents: "Sample" });
+    assert.equal(ready.status, 200);
+    revision = ready.body.revision;
+  }
+
+  const device = { company, tag: "df_lap-01", category: "laptop", name: "Synthetic laptop", siteId: "hq" };
+  const register = (account, values = {}) => action(account, revision, "asset-register", { ...device, ...values });
+  assert.equal((await register("e")).status, 403);
+  assert.equal((await register("a", { siteId: "missing" })).status, 404);
+  const saved = await register("a");
+  assert.equal(saved.status, 200);
+  revision = saved.body.revision;
+  assert.equal((await register("a", { tag: "DF_LAP-01" })).status, 409);
+  const otherTag = await register("a", { tag: "DFXLAP-01", name: "Different asset" });
+  assert.equal(otherTag.status, 200);
+  revision = otherTag.body.revision;
+  const { entries } = (await list("a", { tag: "DF_lap" })).body;
+  assert.equal(entries.length, 1);
+  const [asset] = entries;
+  assert.deepEqual([asset.tag, asset.state, asset.site], ["DF_LAP-01", "available", "Head Office"]);
+  assert.deepEqual((await list("b")).body.entries, []);
+  assert.equal((await history("b", asset.id)).status, 404);
+  assert.equal((await history("e", asset.id)).status, 404);
+
+  const update = (account, type, fields = {}, db) => request(account, {
+    action: type, revision, values: { company, id: asset.id, ...fields },
+  }, db);
+  assert.equal((await update("a", "asset-allocate", { employeeCode: "missing" })).status, 404);
+  const choices = ["asset-e", "asset-f"];
+  const attempts = await Promise.all([
+    update("a", "asset-allocate", { employeeCode: choices[0] }),
+    update("a", "asset-allocate", { employeeCode: choices[1] }, secondClient(db, t)),
+  ]);
+  assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 409]);
+  const [holder, other] = attempts[0].status === 200 ? ["e", "f"] : ["f", "e"];
+  revision = attempts.find(({ status }) => status === 200).body.revision;
+  assert.equal((await list(holder)).body.entries[0].state, "assigned");
+  assert.deepEqual((await list(other)).body.entries, []);
+  assert.equal((await update(other, "asset-acknowledge")).status, 404);
+  assert.equal((await update("a", "asset-retire")).status, 409);
+  const accepted = await update(holder, "asset-acknowledge");
+  assert.equal(accepted.status, 200);
+  revision = accepted.body.revision;
+  assert.equal((await update(holder, "asset-acknowledge")).status, 409);
+  const requested = await update(holder, "asset-request-return");
+  assert.equal(requested.status, 200);
+  revision = requested.body.revision;
+  assert.equal((await update(holder, "asset-return", { condition: "good" })).status, 403);
+  const returned = await update("a", "asset-return", { condition: "damaged" });
+  assert.equal(returned.status, 200);
+  revision = returned.body.revision;
+  assert.equal((await list("a", { state: "maintenance" })).body.entries[0].id, asset.id);
+  assert.equal((await list(holder)).body.entries[0].state, "returned");
+  assert.equal((await update("a", "asset-allocate", { employeeCode: "ASSET-" + other })).status, 409);
+  const repaired = await update("a", "asset-ready");
+  assert.equal(repaired.status, 200);
+  revision = repaired.body.revision;
+  const allocated = await update("a", "asset-allocate", { employeeCode: "ASSET-" + other });
+  assert.equal(allocated.status, 200);
+  assert.equal((await list(holder)).body.entries[0].state, "returned");
+  const employeeHistory = (await history(holder, asset.id)).body.entries;
+  assert.equal(employeeHistory.length, 1);
+  assert.equal(employeeHistory[0].condition, "damaged");
+  assert.ok(employeeHistory[0].acknowledgedAt);
+  assert.ok(employeeHistory[0].returnRequestedAt);
+  const companyHistory = (await history("a", asset.id)).body.entries;
+  assert.deepEqual(companyHistory.map(({ employee }) => employee.code), ["ASSET-" + other.toUpperCase(), "ASSET-" + holder.toUpperCase()]);
+  assert.equal((await request("a")).body.data.events.filter(({ record }) => record === asset.id).length, 7);
 });

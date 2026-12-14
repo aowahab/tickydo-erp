@@ -31,4 +31,5 @@
 - [Native desk availability and seat booking](docs/p2/seat-booking.md)
 - [Company Helpdesk](docs/p2/helpdesk.md)
 - [Site visitor schedules and reception](docs/p2/visitors.md)
+- [Equipment allocation and return](docs/p2/assets.md)
 - [Source-grounded notice assistant](docs/p3/notice-assistant.md)

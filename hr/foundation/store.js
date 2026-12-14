@@ -31,6 +31,7 @@ const MIGRATIONS = [
   { id: "025-helpdesk", statements: require("./migrations/025-helpdesk") },
   { id: "026-helpdesk-ownership", statements: require("./migrations/026-helpdesk-ownership") },
   { id: "027-visitors", statements: require("./migrations/027-visitors") },
+  { id: "028-assets", statements: require("./migrations/028-assets") },
 ];
 let ready;
 

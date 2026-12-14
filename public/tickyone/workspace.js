@@ -22,6 +22,9 @@ const TickyWorkspace = (() => {
       actions: ["ticket-submit", "ticket-start", "ticket-comment", "ticket-assign", "ticket-resolve", "ticket-reopen"], data: [], optional: true },
     { id: "visitors", name: "Visitors", pages: ["Visitors"], employee: ["Visitors"],
       actions: ["visit-create", "visit-check-in", "visit-check-out", "visit-cancel"], data: [], optional: true },
+    { id: "assets", name: "Assets", pages: ["Assets"], employee: ["Assets"],
+      actions: ["asset-register", "asset-allocate", "asset-acknowledge", "asset-request-return", "asset-return", "asset-ready", "asset-retire"],
+      data: [], optional: true },
   ];
   const ids = APPS.map(({ id }) => id);
   const defaultIds = APPS.filter(({ optional }) => !optional).map(({ id }) => id);
@@ -53,6 +56,10 @@ const TickyWorkspace = (() => {
   }
   const ticketDue = (hours, now) => hours ? new Date(now + hours * 3600000).toISOString() : null;
   const visitStatuses = { planned: "Planned", "checked-in": "Checked in", "checked-out": "Checked out", cancelled: "Cancelled" };
+  const assetCategories = { laptop: "Laptop", monitor: "Monitor", phone: "Phone", accessory: "Accessory", other: "Other" };
+  const assetStates = { available: "Available", assigned: "Assigned", maintenance: "Maintenance", retired: "Retired", returned: "Returned" };
+  const assetConditions = { good: "Good", service: "Needs service", damaged: "Damaged" };
+  const assetTag = (tag) => typeof tag === "string" && /^[A-Z0-9][A-Z0-9_-]{0,31}$/i.test(tag.trim()) ? tag.trim().toUpperCase() : null;
   function connectedUrl(input) {
     if (typeof input !== "string" || input.length > 2048 || !/^https:\/\//i.test(input.trim()) || /[\p{Cc}\\]/u.test(input)) return null;
     try {
@@ -100,7 +107,7 @@ const TickyWorkspace = (() => {
   function catalogue(role, enabled) {
     return APPS.filter(({ id }) => enabled.includes(id)).flatMap(({ id, name, pages, employee }) => {
       if (id === "lunch" && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
-      if (["helpdesk", "visitors"].includes(id) && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
+      if (["helpdesk", "visitors", "assets"].includes(id) && !["hr", "employee", "demo", "module-admin"].includes(role)) return [];
       const accessible = role === "employee" ? employee : pages;
       return accessible.length ? [{ id, name, pages: accessible }] : [];
     });
@@ -184,6 +191,7 @@ const TickyWorkspace = (() => {
   return { ids, defaultIds, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
     isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, withApprovalDeadline,
     configurationActions, connectedProviders, connectedAudiences, ticketCategories, ticketStatuses, ticketTransitions, normalizeTicketTargets, ticketDue, visitStatuses,
+    assetCategories, assetStates, assetConditions, assetTag,
     connectedUrl, auditCsv, lunchCsv, lunchChoice, seatReportCsv, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

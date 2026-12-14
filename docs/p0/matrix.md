@@ -15,7 +15,7 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 |A07 Manufacturing|P6|Planned|A06|—|Trace BOM consumption to production output and quality holds|
 |A08 Sales|P6|Planned|A05–06|—|Trace field order to fulfilment, invoice and collection|
 |A09 Projects|P6|Planned|A01, A05|—|Reconcile time, approved costs, budget and billing|
-|A10 IT|P2–6|In progress|E03|[Company Helpdesk and resolution targets](../p2/helpdesk.md)|Verify automatic ticket escalation, service calendars and controlled asset return|
+|A10 IT|P2–6|In progress|E03|[Company Helpdesk and resolution targets](../p2/helpdesk.md), [Equipment allocation and return](../p2/assets.md)|Verify automatic ticket escalation, service calendars, and exit clearance links|
 |A11 Legal|P5|Planned|A15, E04|—|Test restricted case files, signatures and expiry reminders|
 |A12 GRC|P5|In progress|E04|H, U|Verify audit evidence integrity, risk ownership and corrective action closure|
 |A13 Welfare|P6|Planned|A01, E04|—|Restrict medical records and verify claim approvals|
