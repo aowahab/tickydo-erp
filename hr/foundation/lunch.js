@@ -4,6 +4,7 @@ const { AppError } = require("../../lib/errors");
 const { validId } = require("./policy");
 const { advanceCompanyRevision } = require("./store");
 const { localInput, dayRange } = require("../../public/tickyone/room-time");
+const { selected } = require("./modules");
 
 const historyLimit = 10000;
 const identity = ({ code, name, site }) => ({ code, name, site });
@@ -27,6 +28,47 @@ async function setCutoff(tx, tenantId, entity, cutoff) {
 
 const activeStaff = (entity) => JSON.parse(entity.content).staff
   .filter((person) => person.company === entity.id && person.status === "Active");
+
+async function captureRosters(db, tenantId, clock = Date.now) {
+  if (!validId(tenantId)) throw new AppError(400, "Choose a valid tenant ID.");
+  const day = localInput(clock()).slice(0, 10);
+  const candidates = await db.all(`SELECT m.entity_id AS id,m.modules
+    FROM tickyone_module_selection m
+    WHERE m.tenant_id=? AND NOT EXISTS (
+      SELECT 1 FROM tickyone_lunch_roster r WHERE r.tenant_id=m.tenant_id AND r.entity_id=m.entity_id AND r.day=?
+    ) ORDER BY m.entity_id`, [tenantId, day]);
+  const captured = [];
+  for (const { id } of candidates.filter(({ modules }) => selected(modules).includes("lunch"))) {
+    const count = await db.tx(async (tx) => {
+      const pg = db.kind === "pg";
+      const current = await tx.get("SELECT id FROM tickyone_tenant WHERE id=?" + (pg ? " FOR SHARE" : ""), [tenantId]);
+      if (!current) return null;
+      const entity = await tx.get(`SELECT w.entity_id AS id,w.content,m.modules,p.cutoff
+        FROM tickyone_company_workspace w
+        JOIN tickyone_module_selection m ON m.tenant_id=w.tenant_id AND m.entity_id=w.entity_id
+        LEFT JOIN tickyone_lunch_policy p ON p.tenant_id=w.tenant_id AND p.entity_id=w.entity_id
+        WHERE w.tenant_id=? AND w.entity_id=?` + (pg ? " FOR UPDATE OF w" : ""), [tenantId, id]);
+      if (!entity || !selected(entity.modules).includes("lunch")) return null;
+      const now = clock();
+      const [currentDay, time] = localInput(now).split("T");
+      if (currentDay !== day || time < (entity.cutoff ?? "11:00")) return null;
+      const scope = [tenantId, id, day];
+      const inserted = await tx.get(`INSERT INTO tickyone_lunch_roster (tenant_id,entity_id,day,captured_at)
+        VALUES (?,?,?,?) ON CONFLICT DO NOTHING RETURNING day`, [...scope, new Date(now).toISOString()]);
+      if (!inserted) return null;
+      const staff = activeStaff(entity);
+      for (let offset = 0; offset < staff.length; offset += 100) {
+        const chunk = staff.slice(offset, offset + 100);
+        await tx.run(`INSERT INTO tickyone_lunch_roster_member (tenant_id,entity_id,day,employee_id,employee_snapshot)
+          VALUES ${chunk.map(() => "(?,?,?,?,?)").join(",")}`,
+        chunk.flatMap((person) => [...scope, person.id, JSON.stringify(identity(person))]));
+      }
+      return staff.length;
+    });
+    if (count !== null) captured.push({ entityId: id, count });
+  }
+  return { day, captured };
+}
 
 async function list(tx, claims, workspaces, values = {}) {
   if (!["hr", "employee"].includes(claims.role)) throw new AppError(403, "Lunch access denied.");
@@ -94,17 +136,28 @@ async function history(tx, claims, workspaces, values) {
   if (!dayRange(from, through, 31) || through > today) {
     throw new AppError(400, "Choose up to 31 days ending today or earlier (Dhaka).");
   }
-  const responses = await tx.all(`SELECT day,employee_id,choice,employee_snapshot FROM tickyone_lunch_response
-    WHERE tenant_id=? AND entity_id=? AND day>=? AND day<=? ORDER BY day DESC,employee_id LIMIT ?`,
-  [claims.tenantId, entity.id, from, through, historyLimit + 1]);
-  if (responses.length > historyLimit) throw new AppError(422, "More than 10,000 responses. Choose a shorter date range.");
+  const bounds = [claims.tenantId, entity.id, from, through];
+  const entries = await tx.all(`SELECT 0 AS entry_type,day,NULL AS employee_id,NULL AS choice,NULL AS employee_snapshot,captured_at
+    FROM tickyone_lunch_roster WHERE tenant_id=? AND entity_id=? AND day>=? AND day<=?
+    UNION ALL
+    SELECT 1,day,employee_id,choice,employee_snapshot,NULL FROM tickyone_lunch_response
+    WHERE tenant_id=? AND entity_id=? AND day>=? AND day<=?
+    UNION ALL
+    SELECT 1,m.day,m.employee_id,NULL,m.employee_snapshot,NULL FROM tickyone_lunch_roster_member m
+    WHERE m.tenant_id=? AND m.entity_id=? AND m.day>=? AND m.day<=?
+      AND NOT EXISTS (SELECT 1 FROM tickyone_lunch_response r
+        WHERE r.tenant_id=m.tenant_id AND r.entity_id=m.entity_id AND r.day=m.day AND r.employee_id=m.employee_id)
+    ORDER BY entry_type,day DESC,employee_id LIMIT ?`, [...bounds, ...bounds, ...bounds, historyLimit + 32]);
+  const responses = entries.filter(({ entry_type }) => entry_type === 1);
+  if (responses.length > historyLimit) throw new AppError(422, "More than 10,000 entries. Choose a shorter date range.");
   const staff = new Map(JSON.parse(entity.content).staff.filter(({ company }) => company === entity.id).map((person) => [person.id, person]));
+  const rosters = entries.filter(({ entry_type }) => entry_type === 0).map(({ day, captured_at }) => ({ day, capturedAt: captured_at }));
   const rows = responses.map(({ day, employee_id, choice, employee_snapshot }) => {
     const person = staff.get(employee_id);
     const details = employee_snapshot ? JSON.parse(employee_snapshot) : person ? identity(person) : { code: employee_id };
-    return { day, choice, ...details, identitySource: employee_snapshot ? "recorded" : person ? "current" : "id-only" };
+    return { day, choice, ...details, identitySource: !choice ? "roster" : employee_snapshot ? "recorded" : person ? "current" : "id-only" };
   });
-  return { company: entity.name, from, through, rows };
+  return { company: entity.name, from, through, rows, rosters };
 }
 
-module.exports = { cutoffFor, setCutoff, list, respond, history };
+module.exports = { cutoffFor, setCutoff, list, respond, history, captureRosters };

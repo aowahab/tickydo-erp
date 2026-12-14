@@ -9,6 +9,7 @@ const { provision } = require("../hr/foundation/provision");
 const { queueEscalations, simulate, runCycle, recentRuns } = require("../hr/foundation/notifications");
 const { auditCsv, lunchCsv } = require("../public/tickyone/workspace");
 const noticeAssistant = require("../hr/foundation/notice-assistant");
+const { captureRosters } = require("../hr/foundation/lunch");
 
 const key = (character) => "Bearer " + character.repeat(64);
 const digest = (value) => createHash("sha256").update(value).digest("hex");
@@ -60,7 +61,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
-      "020-workplace-seats", "021-seat-availability", "022-lunch-history"]);
+      "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -1197,6 +1198,7 @@ test("native lunch separates no from unanswered and enforces the Dhaka cutoff an
   assert.equal((await history("a", { from: "2026-11-31" })).status, 400);
   for (const account of ["c", "e", "f"]) assert.equal((await history(account)).status, 403);
   assert.deepEqual((await history("a")).body.rows, []);
+  assert.deepEqual(await captureRosters(db, tenant), { day, captured: [] });
   assert.deepEqual((await list("a")).body.companies[0].totals, { yes: 0, no: 0, unanswered: 2 });
   assert.equal((await list("c")).status, 403);
   assert.equal((await list("e", "retail")).status, 403);
@@ -1212,6 +1214,8 @@ test("native lunch separates no from unanswered and enforces the Dhaka cutoff an
   assert.equal(yes.status, 200);
   assert.deepEqual((await list("a")).body.companies[0].totals, { yes: 1, no: 0, unanswered: 1 });
   t.mock.timers.setTime(Date.parse("2026-12-15T05:00:00.000Z"));
+  const captures = await Promise.all([captureRosters(db, tenant), captureRosters(db, tenant)]);
+  assert.deepEqual(captures.flatMap(({ captured }) => captured), [{ entityId: "shared", count: 2 }]);
   assert.equal((await list("e")).body.companies[0].canRespond, false);
   assert.equal((await action("e", yes.body.revision, "lunch-respond", { ...values, choice: "no" })).status, 409);
   assert.equal((await action("f", yes.body.revision, "set-lunch-cutoff", { entityId: "shared", cutoff: "27:15" })).status, 400);
@@ -1234,16 +1238,20 @@ test("native lunch separates no from unanswered and enforces the Dhaka cutoff an
   const report = await history("a");
   assert.equal(report.status, 200);
   assert.equal(report.body.company, company);
-  assert.deepEqual(report.body.rows, [
-    { day, choice: "no", code: "SAMPLE-01", name: "Sample lunch member", site: "Head Office", identitySource: "recorded" },
-    { day: yesterday, choice: "yes", code: "SAMPLE-02", name: "Second lunch member", site: "Head Office", identitySource: "current" },
-  ]);
+  const byChoice = Object.fromEntries(report.body.rows.map((row) => [row.choice, row]));
+  assert.equal(report.body.rows.length, 3);
+  assert.deepEqual(byChoice.no, { day, choice: "no", code: "SAMPLE-01", name: "Sample lunch member", site: "Head Office", identitySource: "recorded" });
+  assert.deepEqual(byChoice.yes, { day: yesterday, choice: "yes", code: "SAMPLE-02", name: "Second lunch member", site: "Head Office", identitySource: "current" });
+  assert.deepEqual(byChoice.null, { day, choice: null, code: "SAMPLE-02", name: "Second lunch member", site: "Head Office", identitySource: "roster" });
+  assert.deepEqual(report.body.rosters, [{ day, capturedAt: "2026-12-15T05:00:00.000Z" }]);
   assert.deepEqual((await history("b")).body.rows, []);
-  assert.deepEqual((await history("a", { from: day })).body.rows, report.body.rows.slice(0, 1));
-  const exported = lunchCsv(company, day, [{ ...report.body.rows[0], name: '=SAMPLE("Bangla বাংলা")' }]);
+  assert.deepEqual((await history("b")).body.rosters, []);
+  assert.deepEqual((await history("a", { from: day })).body.rows, report.body.rows.filter((row) => row.day === day));
+  const exported = lunchCsv(company, day, [{ ...byChoice.no, name: '=SAMPLE("Bangla বাংলা")' }, byChoice.null]);
   assert.ok(exported.startsWith("\ufeff"));
   assert.ok(exported.includes('"1","Shared Company","2026-12-15","2026-12-15","SAMPLE-01"'));
   assert.ok(exported.includes(`"'=SAMPLE(""Bangla বাংলা"")","Head Office","No","recorded"`));
+  assert.ok(exported.includes('"Unanswered","roster"'));
 });
 
 test("seat booking scopes desks, enforces one per day, and releases cancelled desks", async () => {

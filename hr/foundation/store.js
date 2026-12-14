@@ -26,6 +26,7 @@ const MIGRATIONS = [
   { id: "020-workplace-seats", statements: require("./migrations/020-workplace-seats") },
   { id: "021-seat-availability", statements: require("./migrations/021-seat-availability") },
   { id: "022-lunch-history", statements: require("./migrations/022-lunch-history") },
+  { id: "023-lunch-rosters", statements: require("./migrations/023-lunch-rosters") },
 ];
 let ready;
 

@@ -60,9 +60,10 @@ const TickyWorkspace = (() => {
     return csv([
       ["Serial", "Company", "Lunch date (Dhaka)", "Print date (Dhaka)", "Employee code or ID", "Employee", "Site", "Response", "Employee details"],
       ...entries.map(({ day, code, name, site, choice, identitySource }, index) =>
-        [index + 1, company, day, printed, code, name, site, choice === "yes" ? "Yes" : "No", identitySource]),
+        [index + 1, company, day, printed, code, name, site, lunchChoice(choice), identitySource]),
     ]);
   }
+  const lunchChoice = (choice) => ({ yes: "Yes", no: "No" })[choice] || "Unanswered";
   function csv(cells) {
     return "\ufeff" + cells.map((row) => row.map((value) => {
       const raw = String(value ?? "");
@@ -156,6 +157,6 @@ const TickyWorkspace = (() => {
 
   return { ids, defaultIds, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
     isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, withApprovalDeadline,
-    configurationActions, connectedProviders, connectedAudiences, connectedUrl, auditCsv, lunchCsv, catalogue, project, inbox };
+    configurationActions, connectedProviders, connectedAudiences, connectedUrl, auditCsv, lunchCsv, lunchChoice, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

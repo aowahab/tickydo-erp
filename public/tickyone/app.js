@@ -1412,7 +1412,7 @@ function workplaceDirectory() {
   load(0, "");
 }
 
-function lunchHistory(reportCompanies, currentDay, demoRows) {
+function lunchHistory(reportCompanies, currentDay, sandboxReport) {
   if (!reportCompanies.length) return null;
   const preview = el("div");
   const form = el("form");
@@ -1435,29 +1435,35 @@ function lunchHistory(reportCompanies, currentDay, demoRows) {
     const query = el("input");
     query.type = "search";
     const rows = el("div");
-    const labels = { recorded: "At response", current: "Current staff record", "id-only": "Employee ID only" };
+    const labels = { recorded: "At response", roster: "Captured roster", current: "Current staff record", "id-only": "Employee ID only" };
     const pageSize = 50;
     function renderRows(offset = 0) {
       const search = query.value.trim().toLocaleLowerCase();
       const filtered = report.rows.filter(({ code, name }) => [code, name].some((value) => value?.toLocaleLowerCase().includes(search)));
-      const yes = filtered.filter(({ choice }) => choice === "yes").length;
+      const totals = { yes: 0, no: 0, unanswered: 0 };
+      for (const { choice } of filtered) totals[choice ?? "unanswered"]++;
       const page = filtered.slice(offset, offset + pageSize);
       const csv = filtered.length ? btn("Download CSV", () => downloadCsv(
         "tickyone-lunch-" + report.from + "-to-" + report.through + ".csv",
         TickyWorkspace.lunchCsv(report.company, TickyRoomTime.localInput(Date.now()).slice(0, 10), filtered),
       )) : null;
-      rows.replaceChildren(el("div", box("line", el("p", "Yes " + yes + " · No " + (filtered.length - yes)), csv),
-        page.length ? table("Responses", ["Date", "Employee code or ID", "Employee", "Site", "Response", "Employee details"],
-          page.map((row) => [row.day, row.code, row.name || "—", row.site || "—", row.choice === "yes" ? "Yes" : "No", labels[row.identitySource]]))
-          : el("p", "No submitted responses match."),
+      rows.replaceChildren(el("div", box("line", el("p", "Yes " + totals.yes + " · No " + totals.no + " · Unanswered " + totals.unanswered), csv),
+        page.length ? table("Lunch records", ["Date", "Employee code or ID", "Employee", "Site", "Response", "Employee details"],
+          page.map((row) => [row.day, row.code, row.name || "—", row.site || "—", TickyWorkspace.lunchChoice(row.choice), labels[row.identitySource]]))
+          : el("p", "No lunch records match."),
         filtered.length > pageSize ? box("actions",
           offset ? btn("Previous responses", () => renderRows(offset - pageSize)) : null,
           el("span", (offset + 1) + "–" + (offset + page.length) + " of " + filtered.length),
           offset + pageSize < filtered.length ? btn("Next responses", () => renderRows(offset + pageSize)) : null) : null));
     }
     query.oninput = () => renderRows();
+    const days = (Date.parse(report.through) - Date.parse(report.from)) / 86400000 + 1;
+    const coverage = el("details", el("summary", "Roster captured on " + report.rosters.length + " of " + days + " days"),
+      el("p", "Unanswered appears only for employees on a captured roster."),
+      report.rosters.length ? el("ul", report.rosters.map(({ day, capturedAt }) =>
+        el("li", day + " · " + TickyRoomTime.localInput(Date.parse(capturedAt)).slice(11) + " Dhaka"))) : null);
     preview.replaceChildren(el("h3", report.company + " · " + report.from + " to " + report.through),
-      el("label", "Find by employee name or code", query), rows);
+      coverage, el("label", "Find by employee name or code", query), rows);
     renderRows();
   }
 
@@ -1472,10 +1478,7 @@ function lunchHistory(reportCompanies, currentDay, demoRows) {
     preview.replaceChildren(el("p", "Loading history…"));
     try {
       const entityId = companySelect.value;
-      const report = token ? await privateRequest(token, { action: "lunch-history", values: { ...range, entityId } }) : {
-        company: entityId, ...range,
-        rows: demoRows(entityId).filter(({ day }) => day >= range.from && day <= range.through),
-      };
+      const report = token ? await privateRequest(token, { action: "lunch-history", values: { ...range, entityId } }) : sandboxReport(entityId, range);
       if (preview.isConnected) show(report);
     } catch (error) {
       if (preview.isConnected) preview.replaceChildren(el("p", error.message));
@@ -1484,19 +1487,18 @@ function lunchHistory(reportCompanies, currentDay, demoRows) {
     }
   };
   return el("article", el("details", el("summary", "Lunch history"),
-    el("p", "Includes submitted Yes and No responses."), form, preview));
+    form, preview));
 }
 
 function lunchBoard() {
   const results = el("div");
   view.append(results);
   const labels = { yes: "Yes", no: "No" };
-  const choiceLabel = (choice) => labels[choice] || "Unanswered";
 
   function showResponse(companyName, row, day, canRespond) {
     if (!row) return el("p", "An active employee assignment is required.");
     return box("lunch-response",
-      el("p", row.name + " · " + choiceLabel(row.choice)),
+      el("p", row.name + " · " + TickyWorkspace.lunchChoice(row.choice)),
       canRespond ? box("actions", Object.entries(labels).map(([choice, label]) => btn(label, () => modal(
         "Confirm lunch response", [], async () => {
           if (token) await save("lunch-respond", { company: companyName, day, choice });
@@ -1524,19 +1526,25 @@ function lunchBoard() {
       if (!results.isConnected) return;
       const reports = user.role === "hr" || user.role === "demo" ? lunchHistory(data.companies.map(({ company: name }) => ({
         id: token ? user.entities.find((entity) => entity.name === name).id : name, name,
-      })), data.day, (name) => {
+      })), data.day, (name, range) => {
         const roster = data.companies.find((entry) => entry.company === name).rows;
         const yesterday = TickyRoomTime.localInput(Date.now() - 86400000).slice(0, 10);
         const submitted = roster.filter(({ choice }) => choice).map((row) => ({ ...row, day: data.day, identitySource: "recorded" }));
-        const samples = roster.slice(0, 2).map((row, index) => ({ ...row, day: yesterday, choice: index ? "no" : "yes", identitySource: "recorded" }));
-        return [...submitted, ...samples];
+        const samples = roster.map((row, index) => ({
+          ...row, day: yesterday, choice: ["yes", "no"][index] ?? null, identitySource: index < 2 ? "recorded" : "roster",
+        }));
+        const includes = ({ day }) => day >= range.from && day <= range.through;
+        return {
+          company: name, ...range, rows: [...submitted, ...samples].filter(includes),
+          rosters: [{ day: yesterday, capturedAt: yesterday + "T05:00:00Z" }].filter(includes),
+        };
       }) : null;
       results.replaceChildren(...(reports ? [reports] : []), ...data.companies.map(({ company: name, cutoff, rows, canRespond, totals }) => {
         const response = user.role === "employee" || user.role === "demo" ? showResponse(name, rows[0], data.day, canRespond) : null;
         const roster = totals ? [
           el("p", "Yes " + totals.yes + " · No " + totals.no + " · Unanswered " + totals.unanswered),
           table("Roster", ["Employee", "Site", "Response"], rows.map((row) =>
-            [row.code + " · " + row.name, row.site, choiceLabel(row.choice)])),
+            [row.code + " · " + row.name, row.site, TickyWorkspace.lunchChoice(row.choice)])),
         ] : null;
         return el("article", el("h2", name), el("p", data.day + " · Cutoff " + cutoff + " (Dhaka)"),
           user.role === "demo" ? el("p", "Sample responses can be changed at any time.") : null,
