@@ -22,6 +22,13 @@ const TickyExamStudio = (() => {
       { id: "sample-exam-written", points: 6, prompt: sampleQuestions[1].prompt, rubric: sampleQuestions[1].rubric,
         answer: "I would compare the source records, document each difference and repeat the reconciliation.", grade: null },
     ] }];
+  const sampleGrade = { score: 4, note: "The answer explains how to reconcile the source records." };
+  sampleAttempts.push({
+    ...sampleAttempts[0], id: "sample-exam-appeal", roll: "SAMPLE-02", candidate: "Fictional candidate two",
+    gradedAt: closes, releasedAt: closes, writtenPoints: sampleGrade.score,
+    written: sampleAttempts[0].written.map((question) => ({ ...question, grade: sampleGrade })),
+    appeal: { status: "pending", reason: "Please review the reconciliation steps in my written answer.", submittedAt: closes },
+  });
   const selection = new Map();
   let state = {};
 
@@ -64,11 +71,15 @@ const TickyExamStudio = (() => {
         question.company === company.name && (!values.status || question.status === values.status)), next: null };
       if (action === "exam-paper-list") return { entries: samplePapers.filter((paper) => paper.company === company.name), next: null };
       if (action === "exam-roster") return { paper: samplePapers.find(({ id }) => id === values.paperId),
-        entries: sampleAttempts.filter(({ paperId }) => paperId === values.paperId), next: null };
+        entries: sampleAttempts.filter(({ paperId, appeal, revokedAt }) => paperId === values.paperId &&
+          (!values.appealsOnly || (appeal && !appeal.publishedAt && !revokedAt)))
+          .map((attempt) => ({ ...attempt, appealStatus: attempt.appeal?.status, appealPublishedAt: attempt.appeal?.publishedAt })), next: null };
       const attempt = sampleAttempts.find(({ id }) => id === values.id);
       if (!attempt?.submittedAt) throw Error("The exam has not been started.");
       return { ...attempt, title: samplePapers.find(({ id }) => id === attempt.paperId).title,
-        canGrade: !attempt.gradedAt && !attempt.releasedAt, canRelease: Boolean(attempt.gradedAt && !attempt.releasedAt) };
+        canGrade: !attempt.gradedAt && !attempt.releasedAt, canRelease: Boolean(attempt.gradedAt && !attempt.releasedAt),
+        canReviewAppeal: !attempt.revokedAt && attempt.appeal?.status === "pending",
+        canPublishAppeal: !attempt.revokedAt && Boolean(attempt.appeal?.reviewedAt && !attempt.appeal?.publishedAt) };
     }
 
     async function change(action, values) {
@@ -91,6 +102,30 @@ const TickyExamStudio = (() => {
         if (sampleAttempts.some((attempt) => attempt.paperId === values.paperId && attempt.roll === roll)) throw Error("This roll is already used.");
         sampleAttempts.push({ ...values, roll, id: crypto.randomUUID() });
         return { demoInvitation: true };
+      } else if (["exam-appeal-uphold", "exam-appeal-adjust", "exam-appeal-publish"].includes(action)) {
+        const attempt = sampleAttempts.find(({ id }) => id === values.id);
+        const appeal = attempt.appeal;
+        if (action === "exam-appeal-publish") {
+          appeal.publishedAt = now;
+          if (appeal.revisedGrades) {
+            attempt.written = attempt.written.map((item) => ({ ...item, grade: appeal.revisedGrades[item.id] }));
+            attempt.writtenPoints = appeal.revisedWrittenPoints;
+          }
+        } else {
+          if (!values.note.trim()) throw Error("Enter the reasoning for the decision.");
+          if (action === "exam-appeal-adjust") {
+            const grades = attempt.written.map(({ id, points }) => {
+              const grade = values.grades[id];
+              if (!Number.isInteger(grade.score) || grade.score < 0 || grade.score > points || !grade.note.trim()) {
+                throw Error("Use a valid score and write grading evidence.");
+              }
+              return grade.score;
+            });
+            if (attempt.written.every(({ grade }, index) => grade.score === grades[index])) throw Error("Change at least one written score.");
+            Object.assign(appeal, { revisedGrades: values.grades, revisedWrittenPoints: grades.reduce((total, score) => total + score, 0) });
+          }
+          Object.assign(appeal, { status: action === "exam-appeal-adjust" ? "adjusted" : "upheld", reviewNote: values.note, reviewedAt: now });
+        }
       } else if (["exam-revoke", "exam-grade", "exam-release", "exam-renew-code"].includes(action)) {
         const attempt = sampleAttempts.find(({ id }) => id === values.id);
         if (action === "exam-renew-code") return { demoInvitation: true };
@@ -133,7 +168,7 @@ const TickyExamStudio = (() => {
           const data = await read("exam-paper-list", { cursor });
           if (output.isConnected && batch === generation) papers(data, cursor);
         } else if (tab === "roster") {
-          const data = await read("exam-roster", { paperId: state.paperId, after: cursor });
+          const data = await read("exam-roster", { paperId: state.paperId, after: cursor, appealsOnly: Boolean(state.appealsOnly) });
           if (output.isConnected && batch === generation) roster(data, cursor);
         } else {
           const data = await read("exam-review", { id: state.inviteId });
@@ -235,7 +270,9 @@ const TickyExamStudio = (() => {
           : el("p", "This is a sample invitation. Use Try sample exam in the candidate portal."),
         btn("Hide code", () => { state.code = ""; state.demoInvitation = false; load(cursor); })) : null;
       const rows = entries.map((row) => {
-        const outcome = row.revokedAt ? "Revoked" : row.releasedAt ? "Released" : row.gradedAt ? "Graded"
+        const outcome = row.revokedAt ? "Revoked" : row.appealPublishedAt ? "Appeal published"
+          : row.appealStatus === "pending" ? "Appeal pending" : row.appealStatus ? "Appeal ready to publish"
+          : row.releasedAt ? "Released" : row.gradedAt ? "Graded"
           : row.submittedAt || (row.deadlineAt && Date.parse(row.deadlineAt) <= Date.now()) ? "Ready for review"
             : row.deadlineAt ? "In progress" : "Invited";
         const ready = row.submittedAt || (row.deadlineAt && Date.parse(row.deadlineAt) <= Date.now());
@@ -244,10 +281,14 @@ const TickyExamStudio = (() => {
         const renew = operator && !row.revokedAt ? btn("Replace code", () => modal("Replace invitation code", [],
           async () => rememberCode(await change("exam-renew-code", { id: row.id })), row.roll + " · The previous code stops working.")) : null;
         return box("room-card", box("line", el("h3", row.roll + " · " + row.candidate), el("strong", outcome)),
-          box("actions", ready ? btn("Review attempt", () => move("review", { paperId: paper.id, inviteId: row.id })) : null, renew, revoke));
+          box("actions", ready ? btn("Review attempt",
+            () => move("review", { paperId: paper.id, inviteId: row.id, appealsOnly: state.appealsOnly })) : null, renew, revoke));
       });
+      const filter = btn(state.appealsOnly ? "Show all candidates" : "Open appeals only",
+        () => move("roster", { paperId: paper.id, appealsOnly: !state.appealsOnly }));
       output.replaceChildren(el("article", box("line", el("h2", paper.title), btn("Back to schedule", () => move("papers")), invite),
-        oneTime, entries.length ? el("div", ...rows) : el("p", "No invitations yet."), pager(cursor, next)));
+        filter, oneTime, entries.length ? el("div", ...rows) : el("p", state.appealsOnly ? "No open appeals." : "No invitations yet."),
+        pager(cursor, next)));
     }
 
     function review(data) {
@@ -262,10 +303,30 @@ const TickyExamStudio = (() => {
       const release = data.canRelease ? btn("Release result", () => modal("Release exam result", [],
         () => change("exam-release", { id: state.inviteId }), data.roll + " · " + data.candidate)) : null;
       output.replaceChildren(el("article", box("line", el("h2", data.roll + " · " + data.candidate),
-        btn("Back to exam", () => move("roster", { paperId: state.paperId }))),
+        btn("Back to exam", () => move("roster", { paperId: state.paperId, appealsOnly: state.appealsOnly }))),
       el("p", "MCQ points " + data.mcqPoints + " · Written " + (data.writtenPoints ?? "—") + " · Maximum " + data.maxPoints),
       data.releasedAt ? el("p", "Released " + format(data.releasedAt)) : null,
-      box("actions", grade, release), ...cards));
+      box("actions", grade, release), ...cards, data.appeal ? reviewAppeal(data) : null));
+    }
+
+    function reviewAppeal({ appeal, canReviewAppeal, canPublishAppeal, written }) {
+      const labels = { pending: "Awaiting independent review", upheld: "Result upheld", adjusted: "Written scores adjusted" };
+      const note = ["note", "Decision reasoning", "textarea"];
+      const uphold = canReviewAppeal ? btn("Uphold result", () => modal("Uphold result", [note],
+        (values) => change("exam-appeal-uphold", { ...values, id: state.inviteId }))) : null;
+      const adjust = canReviewAppeal && written.length ? btn("Adjust written scores", () => modal("Adjust written scores", [
+        note, ...written.flatMap(({ id, points, grade }, index) => [
+          [id + "-score", "Question " + (index + 1) + " score out of " + points, "number", grade?.score ?? ""],
+          [id + "-note", "Question " + (index + 1) + " evidence", "textarea"],
+        ]),
+      ], (values) => change("exam-appeal-adjust", { id: state.inviteId, note: values.note,
+        grades: Object.fromEntries(written.map(({ id }) => [id, { score: values[id + "-score"], note: values[id + "-note"] }])) }))) : null;
+      const publish = canPublishAppeal ? btn("Publish appeal decision", () => modal("Publish appeal decision", [],
+        () => change("exam-appeal-publish", { id: state.inviteId }), "The candidate will see the decision and any revised score.")) : null;
+      return box("room-card", el("h3", "Result appeal"), el("p", appeal.reason), el("strong", labels[appeal.status]),
+        appeal.reviewNote ? el("p", appeal.reviewNote) : null,
+        appeal.revisedWrittenPoints != null ? el("p", "Revised written points " + appeal.revisedWrittenPoints) : null,
+        appeal.publishedAt ? el("p", "Published " + format(appeal.publishedAt)) : null, box("actions", uphold, adjust, publish));
     }
 
     companyChoice.onchange = () => {

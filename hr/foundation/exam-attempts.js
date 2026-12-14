@@ -7,11 +7,13 @@ const { advanceCompanyRevision } = require("./store");
 const { selected } = require("./modules");
 const { companyFor, text } = require("./exam-bank");
 const hiringHandoffs = require("./hiring-handoffs");
+const appeals = require("./exam-appeals");
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const credential = /^Bearer exam_[a-f0-9]{64}$/;
-const candidateActions = new Set(["exam-candidate-status", "exam-candidate-start", "exam-candidate-save", "exam-candidate-submit"]);
-const staffActions = new Set(["exam-invite", "exam-revoke", "exam-renew-code", "exam-grade", "exam-release"]);
+const candidateActions = new Set(["exam-candidate-status", "exam-candidate-start", "exam-candidate-save", "exam-candidate-submit", "exam-candidate-appeal"]);
+const staffActions = new Set(["exam-invite", "exam-revoke", "exam-renew-code", "exam-grade", "exam-release",
+  "exam-appeal-uphold", "exam-appeal-adjust", "exam-appeal-publish"]);
 const pageSize = 40;
 const iso = (now) => new Date(now).toISOString();
 
@@ -43,7 +45,7 @@ async function loadInvitation(tx, identifiers, kind) {
 
 function loadAttempt(tx, scope) {
   return tx.get(`SELECT started_at,deadline_at,question_order,answers,revision,submitted_at,submission_kind,
-      mcq_points,written_points,grades,graded_at,released_at
+      mcq_points,written_points,grades,graded_by,graded_at,released_at
     FROM tickyone_exam_attempt WHERE tenant_id=? AND entity_id=? AND invitation_id=?`, scope);
 }
 
@@ -97,7 +99,7 @@ function maxPoints(questions) {
   return [...questions.values()].reduce((sum, question) => sum + question.points, 0);
 }
 
-function candidateView(invitation, attempt, questions, now, saved = undefined) {
+function candidateView(invitation, attempt, questions, now, saved = undefined, appeal = null) {
   const exam = { title: invitation.title, company: invitation.company, roll: invitation.roll,
     opensAt: invitation.opens_at, closesAt: invitation.closes_at, minutes: invitation.minutes, serverNow: iso(now) };
   if (!attempt) {
@@ -108,6 +110,7 @@ function candidateView(invitation, attempt, questions, now, saved = undefined) {
     ...exam, state: "submitted", submittedAt: attempt.submitted_at, submittedByTimer: attempt.submission_kind === "expired",
     ...(saved === undefined ? {} : { saved }),
     ...(attempt.released_at ? { result: { score: attempt.mcq_points + (attempt.written_points || 0), maxPoints: maxPoints(questions), releasedAt: attempt.released_at } } : {}),
+    ...(appeal ? { appeal: appeals.candidateView(appeal) } : {}),
   };
   const order = JSON.parse(attempt.question_order);
   const answers = JSON.parse(attempt.answers);
@@ -142,8 +145,8 @@ async function candidate(tx, kind, authorization, action, values) {
   const linked = await tx.get(`SELECT a.stage FROM tickyone_hiring_assessment link JOIN tickyone_hiring_application a
     ON a.tenant_id=link.tenant_id AND a.entity_id=link.entity_id AND a.id=link.application_id
     WHERE link.tenant_id=? AND link.entity_id=? AND link.invitation_id=?`, scope);
-  if (linked && ["withdrawn", "rejected"].includes(linked.stage)) throw new AppError(403, "Candidate access denied.");
   let attempt = await loadAttempt(tx, scope);
+  if (linked && ["withdrawn", "rejected"].includes(linked.stage) && !attempt?.submitted_at) throw new AppError(403, "Candidate access denied.");
   if (!attempt && action === "exam-candidate-start") {
     if (at < invitation.opens_at || at >= invitation.closes_at) throw new AppError(409, "The exam is outside its scheduled window.");
     const questions = await questionsFor(tx, invitation);
@@ -162,8 +165,10 @@ async function candidate(tx, kind, authorization, action, values) {
   const questions = await questionsFor(tx, invitation);
   const writing = ["exam-candidate-save", "exam-candidate-submit"].includes(action);
   await expire(tx, scope, attempt, questions, now);
+  if (action === "exam-candidate-appeal") await appeals.submit(tx, scope, attempt, values, at);
   if (attempt.submitted_at || !writing) {
-    return candidateView(invitation, attempt, questions, now, writing ? false : undefined);
+    const appeal = attempt.released_at ? await appeals.get(tx, scope) : null;
+    return candidateView(invitation, attempt, questions, now, writing ? false : undefined, appeal);
   }
   if (!values || typeof values !== "object" || Array.isArray(values) || values.revision !== attempt.revision) {
     throw new AppError(409, "A newer version exists. Reload your saved answers.");
@@ -184,16 +189,23 @@ async function candidate(tx, kind, authorization, action, values) {
 
 async function roster(tx, claims, workspaces, values) {
   const entity = companyFor(claims, workspaces, values);
-  if (!validId(values.paperId) || (values.after !== undefined && typeof values.after !== "string")) throw new AppError(400, "Choose a scheduled paper.");
+  if (!validId(values.paperId) || (values.after !== undefined && !/^[A-Z0-9][A-Z0-9_-]{0,31}$/.test(values.after)) ||
+      (values.appealsOnly !== undefined && typeof values.appealsOnly !== "boolean")) {
+    throw new AppError(400, "Choose a scheduled paper and valid filters.");
+  }
   const scope = [claims.tenantId, entity.id, values.paperId];
   const paper = await tx.get(`SELECT id,title,opens_at AS "opensAt",closes_at AS "closesAt" FROM tickyone_exam_paper
     WHERE tenant_id=? AND entity_id=? AND id=?`, scope);
   if (!paper) throw new AppError(404, "Exam unavailable.");
   const rows = await tx.all(`SELECT i.id,i.roll,i.candidate,i.revoked_at AS "revokedAt",
-      a.deadline_at AS "deadlineAt",a.submitted_at AS "submittedAt",a.graded_at AS "gradedAt",a.released_at AS "releasedAt"
+      a.deadline_at AS "deadlineAt",a.submitted_at AS "submittedAt",a.graded_at AS "gradedAt",a.released_at AS "releasedAt",
+      appeal.status AS "appealStatus",appeal.published_at AS "appealPublishedAt"
     FROM tickyone_exam_invitation i LEFT JOIN tickyone_exam_attempt a
       ON a.tenant_id=i.tenant_id AND a.entity_id=i.entity_id AND a.invitation_id=i.id
+    LEFT JOIN tickyone_exam_appeal appeal
+      ON appeal.tenant_id=i.tenant_id AND appeal.entity_id=i.entity_id AND appeal.invitation_id=i.id
     WHERE i.tenant_id=? AND i.entity_id=? AND i.paper_id=?${values.after ? " AND i.roll>?" : ""}
+      ${values.appealsOnly ? "AND appeal.status IS NOT NULL AND appeal.published_at IS NULL AND i.revoked_at IS NULL" : ""}
     ORDER BY i.roll LIMIT ?`, [...scope, ...(values.after ? [values.after] : []), pageSize + 1]);
   const entries = rows.slice(0, pageSize).map((row) => ({ ...row }));
   return { paper: { ...paper }, entries, next: rows.length > pageSize ? entries.at(-1).roll : null };
@@ -216,17 +228,23 @@ async function reviewDetail(tx, kind, claims, workspaces, values) {
     const { kind, points, prompt, rubric } = questions.get(id);
     return kind === "written" ? [{ id, points, prompt, rubric, answer: answers[id] || "", grade: grades[id] ?? null }] : [];
   });
+  const appeal = attempt.released_at ? await appeals.get(tx, scope) : null;
   return {
     candidate: invitation.candidate, roll: invitation.roll, title: invitation.title,
     mcqPoints: attempt.mcq_points, writtenPoints: attempt.written_points, maxPoints: maxPoints(questions),
     submittedAt: attempt.submitted_at, releasedAt: attempt.released_at, written,
     canGrade: claims.role === "reviewer" && invitation.created_by !== claims.subjectId && !attempt.graded_at && !attempt.released_at && written.length > 0,
     canRelease: claims.role === "hr" && !attempt.released_at && !invitation.revoked_at && (!written.length || attempt.graded_at) && invitation.closes_at <= iso(Date.now()),
+    appeal: appeal ? { ...appeal, originalGrades: JSON.parse(appeal.originalGrades),
+      revisedGrades: appeal.revisedGrades ? JSON.parse(appeal.revisedGrades) : null } : null,
+    canReviewAppeal: appeal?.status === "pending" && !invitation.revoked_at && appeals.separateReviewer(claims, invitation, attempt),
+    canPublishAppeal: claims.role === "hr" && Boolean(appeal && appeal.status !== "pending" && !appeal.publishedAt && !invitation.revoked_at),
   };
 }
 
 async function change(tx, kind, claims, actor, entity, action, values) {
-  if (claims.role !== (action === "exam-grade" ? "reviewer" : "hr")) throw new AppError(403, "Exam change access denied.");
+  const reviewing = ["exam-grade", "exam-appeal-adjust", "exam-appeal-uphold"].includes(action);
+  if (claims.role !== (reviewing ? "reviewer" : "hr")) throw new AppError(403, "Exam change access denied.");
   const { tenantId, subjectId } = claims;
   const revision = await advanceCompanyRevision(tx, tenantId, entity);
   const now = Date.now();
@@ -265,32 +283,24 @@ async function change(tx, kind, claims, actor, entity, action, values) {
       if (!attempt) throw new AppError(409, "A submitted attempt is required.");
       const questions = await questionsFor(tx, invitation);
       await expire(tx, scope, attempt, questions, now);
-      if (!attempt.submitted_at || attempt.released_at) throw new AppError(409, "Only submitted, unreleased attempts can be changed.");
-      const written = [...questions.values()].filter(({ kind }) => kind === "written");
-      if (action === "exam-grade") {
-        if (invitation.created_by === subjectId) throw new AppError(403, "A different reviewer must grade this exam.");
-        if (attempt.graded_at || !written.length) throw new AppError(409, "No ungraded written questions remain.");
-        if (!values.grades || typeof values.grades !== "object" || Array.isArray(values.grades) || Object.keys(values.grades).length !== written.length) {
-          throw new AppError(400, "Enter a score and evidence for each written answer.");
-        }
-        const grades = {};
-        let score = 0;
-        for (const { id, points } of written) {
-          const entry = Object.hasOwn(values.grades, id) && values.grades[id];
-          if (!entry || !Number.isSafeInteger(entry.score) || entry.score < 0 || entry.score > points) {
-            throw new AppError(400, "A written score exceeds the question's allowed points.");
-          }
-          grades[id] = { score: entry.score, note: text(entry.note, 500, "grading evidence") };
-          score += entry.score;
-        }
-        await tx.run(`UPDATE tickyone_exam_attempt SET written_points=?,grades=?,graded_by=?,graded_at=?
-          WHERE tenant_id=? AND entity_id=? AND invitation_id=?`, [score, JSON.stringify(grades), subjectId, at, ...scope]);
+      if (action.startsWith("exam-appeal-")) {
+        await appeals.change(tx, scope, claims, invitation, attempt, questions, action, values, at);
       } else {
-        if (invitation.revoked_at || invitation.closes_at > at || (written.length && !attempt.graded_at)) {
-          throw new AppError(409, "Release requires a valid invitation, a closed exam and completed grading.");
+        if (!attempt.submitted_at || attempt.released_at) throw new AppError(409, "Only submitted, unreleased attempts can be changed.");
+        const written = [...questions.values()].filter(({ kind }) => kind === "written");
+        if (action === "exam-grade") {
+          if (invitation.created_by === subjectId) throw new AppError(403, "A different reviewer must grade this exam.");
+          if (attempt.graded_at || !written.length) throw new AppError(409, "No ungraded written questions remain.");
+          const { grades, score } = appeals.writtenGrades(written, values.grades);
+          await tx.run(`UPDATE tickyone_exam_attempt SET written_points=?,grades=?,graded_by=?,graded_at=?
+            WHERE tenant_id=? AND entity_id=? AND invitation_id=?`, [score, JSON.stringify(grades), subjectId, at, ...scope]);
+        } else {
+          if (invitation.revoked_at || invitation.closes_at > at || (written.length && !attempt.graded_at)) {
+            throw new AppError(409, "Release requires a valid invitation, a closed exam and completed grading.");
+          }
+          await tx.run("UPDATE tickyone_exam_attempt SET released_by=?,released_at=? WHERE tenant_id=? AND entity_id=? AND invitation_id=?",
+            [subjectId, at, ...scope]);
         }
-        await tx.run("UPDATE tickyone_exam_attempt SET released_by=?,released_at=? WHERE tenant_id=? AND entity_id=? AND invitation_id=?",
-          [subjectId, at, ...scope]);
       }
     }
   }

@@ -103,7 +103,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
       "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
-      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs"]);
+      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -1965,13 +1965,15 @@ test("exam papers use moderated questions and isolate timed candidate attempts a
   const tenant = "exam-alpha";
   const company = "Shared Company";
   const modules = ["audit", "exams"];
-  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]] };
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]],
+    subjects: [...alpha.subjects, subject("appeals", "Sample appeals reviewer", grants("reviewer", "shared"))] };
   const db = await database();
   process.env.HR_TENANT_ACCESS = JSON.stringify({
     [digest(key("a"))]: claims(tenant, "operator", "hr"),
     [digest(key("b"))]: claims("exam-beta", "operator", "hr"),
     [digest(key("c"))]: claims(tenant, "review", "reviewer"),
     [digest(key("d"))]: claims(tenant, "operator", "reviewer"),
+    [digest(key("f"))]: claims(tenant, "appeals", "reviewer"),
   });
   await provision(db, { tenants: [group, { ...beta, id: "exam-beta", entities: [{ ...beta.entities[0], modules }] }] });
   const reader = (account, action, values = {}) => request(account, { action, values: { entityId: "shared", ...values } });
@@ -2047,6 +2049,7 @@ test("exam papers use moderated questions and isolate timed candidate attempts a
   const submitted = await candidate(code, "exam-candidate-submit", { revision: 1, edits: [] });
   assert.equal(submitted.body.state, "submitted");
   assert.equal(submitted.body.result, undefined);
+  assert.equal((await candidate(code, "exam-candidate-appeal", { reason: "Synthetic review request." })).status, 409);
   assert.equal((await candidate(code, "exam-candidate-submit", { revision: 1, edits })).body.submittedAt, submitted.body.submittedAt);
   const review = (await reader("c", "exam-review", { id: roster[0].id })).body;
   assert.equal(review.mcqPoints, 4);
@@ -2065,6 +2068,34 @@ test("exam papers use moderated questions and isolate timed candidate attempts a
   const released = (await candidate(code)).body;
   assert.deepEqual([released.result.score, released.result.maxPoints], [9, 10]);
   assert.equal(released.questions, undefined);
+  const id = roster[0].id;
+  const reason = "Please review the reconciliation steps.";
+  const appeal = await candidate(code, "exam-candidate-appeal", { reason });
+  assert.deepEqual([appeal.status, appeal.body.appeal.status, appeal.body.appeal.reason], [200, "pending", reason]);
+  assert.equal((await candidate(code, "exam-candidate-appeal", { reason: "Retry" })).body.appeal.reason, reason);
+  const pendingRows = await reader("f", "exam-roster", { paperId: scheduled.id, appealsOnly: true });
+  assert.deepEqual(pendingRows.body.entries.map(({ roll, appealStatus }) => [roll, appealStatus]), [["SAMPLE-1", "pending"]]);
+  assert.equal((await candidate(replacement.body.invitationCode)).body.appeal, undefined);
+  assert.equal((await change("c", "exam-appeal-uphold", { id, note: "Reason" })).status, 403);
+  assert.equal((await change("d", "exam-appeal-uphold", { id, note: "Reason" })).status, 403);
+  assert.equal((await change("a", "exam-appeal-publish", { id })).status, 409);
+  assert.equal((await reader("b", "exam-review", { id })).status, 404);
+  const pending = (await reader("f", "exam-review", { id })).body;
+  assert.equal(pending.canReviewAppeal, true);
+  assert.deepEqual(pending.appeal.originalGrades, grades);
+  assert.equal((await change("f", "exam-appeal-adjust", { id, note: "No score change.", grades })).status, 400);
+  const note = "The method omits a reconciliation step.";
+  const revised = { [essay.id]: { score: 3, note: "Check the opening balance." } };
+  assert.equal((await change("f", "exam-appeal-adjust", { id, note, grades: revised })).status, 200);
+  const withheld = (await candidate(code)).body;
+  assert.deepEqual([withheld.result.score, withheld.appeal.status, withheld.appeal.note], [9, "pending", undefined]);
+  assert.equal((await change("a", "exam-appeal-publish", { id })).status, 200);
+  const adjusted = (await candidate(code)).body;
+  assert.deepEqual([adjusted.result.score, adjusted.appeal.status, adjusted.appeal.note], [7, "adjusted", note]);
+  const recorded = (await reader("a", "exam-review", { id })).body.appeal;
+  assert.deepEqual([recorded.originalGrades, recorded.revisedGrades], [grades, revised]);
+  assert.equal((await change("a", "exam-appeal-publish", { id })).status, 409);
+  assert.deepEqual((await reader("a", "exam-roster", { paperId: scheduled.id, appealsOnly: true })).body.entries, []);
   assert.equal((await change("a", "exam-revoke", { id: roster[1].id })).status, 200);
   assert.equal((await candidate(replacement.body.invitationCode)).status, 403);
 });

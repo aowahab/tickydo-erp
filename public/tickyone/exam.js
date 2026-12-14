@@ -140,8 +140,10 @@ function show(state) {
     if (state.state === "submitted") {
       section.append(el("h2", "Submission received"), el("p", timeLabel(state.submittedAt)));
       if (state.submittedByTimer) section.append(el("p", "The time limit was reached. Your last saved answers were submitted."));
-      if (state.result) section.append(el("h2", "Result"), el("p", state.result.score + " of " + state.result.maxPoints + " points"));
-      else if (!sample) section.append(el("p", "Your result will appear when the exam team releases it."));
+      if (state.result) {
+        section.append(el("h2", "Result"), el("p", state.result.score + " of " + state.result.maxPoints + " points"));
+        section.append(state.appeal ? appealReceipt(state.appeal) : appealForm(generation));
+      } else if (!sample) section.append(el("p", "Your result will appear when the exam team releases it."));
     } else if (state.state === "waiting") {
       section.append(el("p", "Opens " + timeLabel(state.opensAt)));
     } else if (state.state === "closed") section.append(el("p", "The exam window has closed."));
@@ -154,6 +156,40 @@ function show(state) {
     section.append(actions, status);
   }
   title.focus();
+}
+
+function appealReceipt(appeal) {
+  const labels = { pending: "Review request received", upheld: "Result upheld", adjusted: "Result adjusted" };
+  return el("section", el("h3", labels[appeal.status]), el("p", appeal.reason), appeal.note ? el("p", appeal.note) : null);
+}
+
+function appealForm(generation) {
+  const reason = el("textarea");
+  reason.required = true;
+  reason.maxLength = 2000;
+  const submit = el("button", "Submit appeal");
+  const status = el("output");
+  status.setAttribute("role", "status");
+  const form = el("form", el("label", "Appeal reason", reason), submit, status);
+  form.hidden = true;
+  const open = button("Request result review", () => {
+    open.hidden = true;
+    form.hidden = false;
+    reason.focus();
+  });
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const result = await request("appeal", { reason: reason.value });
+      if (generation === screen) show(result);
+    } catch (error) {
+      if (generation === screen) status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  return el("section", open, form);
 }
 
 function working(section, state, generation) {
