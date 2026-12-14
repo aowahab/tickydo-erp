@@ -100,7 +100,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
-      "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport"]);
+      "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -1818,4 +1818,79 @@ test("transport enforces trip capacity, passenger privacy, and departure cutoffs
   assert.equal((await passengers("a", second.id)).body.entries.length, 1);
   t.mock.timers.setTime(Date.parse("2026-12-14T04:00:00.000Z"));
   assert.equal((await change(holder, "trip-reserve")).status, 409);
+});
+
+test("missing meal claims require a recorded Yes and keep decisions company-scoped", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-14T04:00:00.000Z") });
+  const tenant = "meals-alpha";
+  const company = "Shared Company";
+  const modules = ["people", "audit", "lunch"];
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules }, alpha.entities[1]] };
+  const db = await database();
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("meals-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("e"))]: claims(tenant, "self", "employee"),
+    [digest(key("f"))]: claims(tenant, "peer", "employee"),
+  });
+  await provision(db, { tenants: [
+    group, { ...beta, id: "meals-beta", entities: [{ ...beta.entities[0], modules }] },
+  ] });
+  const day = "2026-12-14";
+  const previous = "2026-12-13";
+  const list = (account, values = {}) => request(account, {
+    action: "list-lunch-claims", values: { entityId: "shared", from: previous, through: day, ...values },
+  });
+  assert.equal((await list("c")).status, 403);
+  assert.equal((await list("a", { entityId: "retail" })).status, 403);
+  assert.equal((await list("a", { through: "2026-12-15" })).status, 400);
+
+  let revision = (await request("a")).body.revision;
+  for (const [account, subjectId] of [["e", "self"], ["f", "peer"]]) {
+    const hired = await action("a", revision, "staff", { ...employee(company, subjectId), code: "MEAL-" + account });
+    assert.equal(hired.status, 200);
+    const person = hired.body.data.staff.find(({ name }) => name === subjectId);
+    await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+      subject(subjectId, "Sample meal user " + account, [{ role: "employee", entityId: "shared", employeeId: person.id }]),
+    ] }] });
+    const ready = await action("a", hired.body.revision, "activate", { company, id: person.id, documents: "Sample" });
+    assert.equal(ready.status, 200);
+    revision = ready.body.revision;
+  }
+  const submit = (account, date = day) => action(account, revision, "lunch-claim-submit", { company, day: date, message: "Synthetic meal missing" });
+  const yes = await action("e", revision, "lunch-respond", { company, day, choice: "yes" });
+  const no = await action("f", yes.body.revision, "lunch-respond", { company, day, choice: "no" });
+  revision = no.body.revision;
+  assert.deepEqual((await list("e")).body.eligibleDays, []);
+  assert.equal((await submit("e")).status, 409);
+  t.mock.timers.setTime(Date.parse("2026-12-14T05:00:00.000Z"));
+  assert.deepEqual((await list("e")).body.eligibleDays, [day]);
+  assert.deepEqual((await list("f")).body.eligibleDays, []);
+  assert.equal((await submit("f")).status, 409);
+  assert.equal((await submit("e", previous)).status, 409);
+  assert.equal((await submit("a")).status, 403);
+  const filed = await submit("e");
+  assert.equal(filed.status, 200);
+  revision = filed.body.revision;
+  assert.equal((await submit("e")).status, 409);
+  assert.deepEqual((await list("e")).body.eligibleDays, []);
+  assert.deepEqual((await list("f")).body.entries, []);
+  assert.deepEqual((await list("b")).body.entries, []);
+  const [claim] = (await list("a", { status: "pending" })).body.entries;
+
+  const review = (account, action, db, atRevision = revision) => request(account, {
+    action, revision: atRevision, values: { company, id: claim.id, message: "Fictional kitchen register checked" },
+  }, db);
+  assert.equal((await review("e", "lunch-claim-confirm")).status, 403);
+  assert.equal((await review("b", "lunch-claim-confirm", undefined, (await request("b")).body.revision)).status, 404);
+  const outcomes = await Promise.all([review("a", "lunch-claim-confirm"), review("a", "lunch-claim-decline", secondClient(db, t))]);
+  assert.deepEqual(outcomes.map(({ status }) => status).sort(), [200, 409]);
+  revision = outcomes.find(({ status }) => status === 200).body.revision;
+  const [personal] = (await list("e")).body.entries;
+  assert.equal(personal.status, outcomes[0].status === 200 ? "confirmed" : "declined");
+  assert.equal(personal.decisionNote, "Fictional kitchen register checked");
+  assert.equal((await review("a", "lunch-claim-confirm")).status, 409);
+  const events = (await request("a")).body.data.events.filter(({ record }) => record === claim.id);
+  assert.equal(events.length, 2);
 });

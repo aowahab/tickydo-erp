@@ -15,7 +15,8 @@ const TickyWorkspace = (() => {
       actions: ["room-create", "room-book", "room-cancel"], data: [], optional: true },
     { id: "links", name: "Connected apps", pages: ["Connected apps"], employee: ["Connected apps"], actions: [], data: [], optional: true },
     { id: "directory", name: "Directory", pages: ["Directory"], employee: ["Directory"], actions: [], data: [], optional: true },
-    { id: "lunch", name: "Lunch", pages: ["Lunch"], employee: ["Lunch"], actions: ["lunch-respond"], data: [], optional: true },
+    { id: "lunch", name: "Lunch", pages: ["Lunch"], employee: ["Lunch"],
+      actions: ["lunch-respond", "lunch-claim-submit", "lunch-claim-confirm", "lunch-claim-decline"], data: [], optional: true },
     { id: "seats", name: "Seat booking", pages: ["Seat booking"], employee: ["Seat booking"],
       actions: ["seat-create", "seat-pause", "seat-resume", "seat-book", "seat-cancel"], data: [], optional: true },
     { id: "helpdesk", name: "Helpdesk", pages: ["Helpdesk"], employee: ["Helpdesk"],
@@ -58,6 +59,7 @@ const TickyWorkspace = (() => {
   }
   const ticketDue = (hours, now) => hours ? new Date(now + hours * 3600000).toISOString() : null;
   const visitStatuses = { planned: "Planned", "checked-in": "Checked in", "checked-out": "Checked out", cancelled: "Cancelled" };
+  const lunchClaimStatuses = { pending: "Pending", confirmed: "Confirmed", declined: "Declined" };
   const assetCategories = { laptop: "Laptop", monitor: "Monitor", phone: "Phone", accessory: "Accessory", other: "Other" };
   const assetStates = { available: "Available", assigned: "Assigned", maintenance: "Maintenance", retired: "Retired", returned: "Returned" };
   const assetConditions = { good: "Good", service: "Needs service", damaged: "Damaged" };
@@ -193,7 +195,7 @@ const TickyWorkspace = (() => {
   return { ids, defaultIds, moduleFor, moduleForData, channels, themes, normalizeBranding, noticeId, reviewList, approvalWorkflows,
     isAuthor, reviewStep, reviewLabel, stageLabel, validReviewPair, validApprovalHours, approvalDeadline, withApprovalDeadline,
     configurationActions, connectedProviders, connectedAudiences, ticketCategories, ticketStatuses, ticketTransitions, normalizeTicketTargets, ticketDue, visitStatuses,
-    assetCategories, assetStates, assetConditions, assetTag,
+    assetCategories, assetStates, assetConditions, assetTag, lunchClaimStatuses,
     connectedUrl, auditCsv, lunchCsv, lunchChoice, seatReportCsv, catalogue, project, inbox };
 })();
 if (typeof module !== "undefined") module.exports = TickyWorkspace;

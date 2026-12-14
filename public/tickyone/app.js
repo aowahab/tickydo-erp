@@ -152,6 +152,8 @@ const demoSeatBookings = [
 ];
 const demoLunchCutoffs = new Map();
 const demoLunchChoices = new Map();
+const demoLunchClaims = [];
+let lunchClaimFilters = null;
 const demoTicketTargets = new Map();
 const demoTicketOperators = [{ id: "sample-desk-operator", name: "Sandbox HR" }, { id: "sample-support", name: "Sample support operator" }];
 const demoTickets = [{
@@ -2100,6 +2102,94 @@ function helpdeskBoard() {
   else load();
 }
 
+function lunchClaimBoard(companies, currentDay) {
+  const { lunchClaimStatuses } = TickyWorkspace;
+  if (!companies.length) return null;
+  const operator = ["hr", "demo"].includes(user.role);
+  const panel = el("details", el("summary", "Missing meals"));
+  const filters = lunchClaimFilters || {};
+  const company = select(companies.map(({ id, name }) => [id, name]), companies.some(({ id }) => id === filters.entityId) ? filters.entityId : undefined);
+  const from = el("input");
+  const through = el("input");
+  for (const field of [from, through]) {
+    field.type = "date";
+    field.required = true;
+    field.max = currentDay;
+  }
+  from.value = filters.from || new Date(Date.parse(currentDay) - 6 * 86400000).toISOString().slice(0, 10);
+  through.value = filters.through || currentDay;
+  const status = select([["", "Any status"], ...Object.entries(lunchClaimStatuses)], filters.status || "");
+  const form = el("form", el("label", "Claim company", company), el("label", "Claims from (Dhaka)", from),
+    el("label", "Claims through (Dhaka)", through), el("label", "Claim status", status), el("button", "View meal claims"));
+  form.className = "audit-filters";
+  const results = el("div");
+  panel.append(form, results);
+  panel.open = Boolean(lunchClaimFilters);
+  let generation = 0;
+
+  function change(action, values) {
+    if (token) return save(action, values);
+    const text = values.message.trim();
+    if (!text || text.length > 1200) throw Error("Enter a message of up to 1,200 characters.");
+    if (action === "lunch-claim-submit") {
+      demoLunchClaims.unshift({ id: crypto.randomUUID(), company: values.company, day: values.day, status: "pending",
+        employee: { name: "Sample employee", code: "SAMPLE-01" }, message: text });
+    } else {
+      const item = demoLunchClaims.find(({ id, company }) => id === values.id && company === values.company);
+      Object.assign(item, { status: action === "lunch-claim-confirm" ? "confirmed" : "declined", decisionNote: text,
+        decidedBy: "Sandbox HR" });
+    }
+  }
+
+  async function load(cursor) {
+    const batch = ++generation;
+    const entity = companies.find(({ id }) => id === company.value);
+    const range = { entityId: entity.id, from: from.value, through: through.value, status: status.value || undefined };
+    if (!TickyRoomTime.dayRange(range.from, range.through, 31) || range.through > currentDay) {
+      results.replaceChildren(el("p", "Choose up to 31 days ending today or earlier (Dhaka)."));
+      return;
+    }
+    lunchClaimFilters = range;
+    results.replaceChildren(el("p", "Loading meal claims…"));
+    try {
+      const referenceDay = TickyRoomTime.localInput(Date.now() - 86400000).slice(0, 10);
+      const demoEntries = !token ? demoLunchClaims.filter((row) => row.company === entity.name && row.day >= range.from && row.day <= range.through) : [];
+      const data = token ? await privateRequest(token, { action: "list-lunch-claims", values: { ...range, cursor } }) : {
+        entries: demoEntries.filter((row) => !range.status || row.status === range.status),
+        eligibleDays: referenceDay >= range.from && referenceDay <= range.through && !demoEntries.some(({ day }) => day === referenceDay)
+          ? [referenceDay] : [],
+        next: null,
+      };
+      if (!results.isConnected || batch !== generation) return;
+      const report = data.eligibleDays.length ? btn("Report missing meal", () => modal("Report missing meal", [
+        ["day", "Lunch date", data.eligibleDays], ["message", "What happened?", "textarea"],
+      ], (values) => change("lunch-claim-submit", { ...values, company: entity.name }))) : null;
+      const cards = data.entries.map((claim) => {
+        const decision = (action, label) => btn(label, () => modal(label, [["message", "Decision note", "textarea"]],
+          (values) => change(action, { ...values, company: entity.name, id: claim.id }), claim.day + " · " + claim.employee.name));
+        return box("room-card", box("line", el("h3", claim.day + " · " + claim.employee.name), el("strong", lunchClaimStatuses[claim.status])),
+          box("notice-copy", claim.message), claim.decisionNote ? box("notice-copy", claim.decidedBy + " · " + claim.decisionNote) : null,
+          operator && claim.status === "pending" ? box("actions", decision("lunch-claim-confirm", "Confirm claim"),
+            decision("lunch-claim-decline", "Decline claim")) : null);
+      });
+      results.replaceChildren(el("div", report, cards.length ? cards : el("p", "No meal claims match."),
+        !operator && !report ? el("p", "A submitted Yes response is required for the meal date.") : null,
+        cursor || data.next ? box("actions", cursor ? btn("First claims", () => load()) : null,
+          data.next ? btn("Next claims", () => load(data.next)) : null) : null));
+    } catch (error) {
+      if (results.isConnected && batch === generation) results.replaceChildren(el("p", error.message));
+    }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    load();
+  };
+  panel.ontoggle = () => {
+    if (panel.open && !results.childElementCount) load();
+  };
+  return el("article", panel);
+}
+
 function lunchHistory(reportCompanies, currentDay, sandboxReport) {
   if (!reportCompanies.length) return null;
   const preview = el("div");
@@ -2212,9 +2302,11 @@ function lunchBoard() {
         }),
       };
       if (!results.isConnected) return;
-      const reports = user.role === "hr" || user.role === "demo" ? lunchHistory(data.companies.map(({ company: name }) => ({
+      const reportCompanies = data.companies.map(({ company: name }) => ({
         id: token ? user.entities.find((entity) => entity.name === name).id : name, name,
-      })), data.day, (name, range) => {
+      }));
+      const claims = lunchClaimBoard(reportCompanies, data.day);
+      const reports = user.role === "hr" || user.role === "demo" ? lunchHistory(reportCompanies, data.day, (name, range) => {
         const roster = data.companies.find((entry) => entry.company === name).rows;
         const yesterday = TickyRoomTime.localInput(Date.now() - 86400000).slice(0, 10);
         const submitted = roster.filter(({ choice }) => choice).map((row) => ({ ...row, day: data.day, identitySource: "recorded" }));
@@ -2227,7 +2319,7 @@ function lunchBoard() {
           rosters: [{ day: yesterday, capturedAt: yesterday + "T05:00:00Z" }].filter(includes),
         };
       }) : null;
-      results.replaceChildren(...(reports ? [reports] : []), ...data.companies.map(({ company: name, cutoff, rows, canRespond, totals }) => {
+      results.replaceChildren(...[reports, claims].filter(Boolean), ...data.companies.map(({ company: name, cutoff, rows, canRespond, totals }) => {
         const response = user.role === "employee" || user.role === "demo" ? showResponse(name, rows[0], data.day, canRespond) : null;
         const roster = totals ? [
           el("p", "Yes " + totals.yes + " · No " + totals.no + " · Unanswered " + totals.unanswered),
@@ -2238,6 +2330,7 @@ function lunchBoard() {
           user.role === "demo" ? el("p", "Sample responses can be changed at any time.") : null,
           response, roster);
       }));
+      if (claims?.firstElementChild.open) claims.firstElementChild.ontoggle();
     } catch (error) {
       if (results.isConnected) results.replaceChildren(el("p", error.message));
     }
@@ -2293,6 +2386,7 @@ function render() {
   if (page !== "Visitors") visitFilters = null;
   if (page !== "Assets") assetFilters = null;
   if (page !== "Transport") tripFilters = null;
+  if (page !== "Lunch") lunchClaimFilters = null;
   const nav = $("nav");
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {

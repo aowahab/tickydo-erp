@@ -21,6 +21,7 @@ const connectedApps = require("./connected-apps");
 const noticeAssistant = require("./notice-assistant");
 const directory = require("./directory");
 const lunch = require("./lunch");
+const lunchClaims = require("./lunch-claims");
 const seats = require("./seats");
 const helpdesk = require("./helpdesk");
 const visitors = require("./visitors");
@@ -325,6 +326,10 @@ async function write(tx, claims, context, body) {
     await lunch.respond(tx, claims, context.actor.name, entity, body.values);
     return;
   }
+  if (workspaceApps.moduleFor(body.action) === "lunch") {
+    await lunchClaims.change(tx, claims, context.actor.name, entity, body.action, body.values);
+    return;
+  }
   if (workspaceApps.moduleFor(body.action) === "seats") {
     await seats.change(tx, claims, context.actor.name, entity, body.action, body.values);
     return;
@@ -413,6 +418,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "list-directory") return directory.list(claims, context.workspaces, body.values);
       if (body.action === "list-lunch") return lunch.list(tx, claims, context.workspaces, body.values);
       if (body.action === "lunch-history") return lunch.history(tx, claims, context.workspaces, body.values);
+      if (body.action === "list-lunch-claims") return lunchClaims.list(tx, claims, context.workspaces, body.values);
       if (body.action === "list-seats") return seats.list(tx, claims, context.workspaces, body.values);
       if (body.action === "seat-report") return seats.report(tx, claims, context.workspaces, body.values);
       if (body.action === "list-tickets") return helpdesk.list(tx, claims, context.workspaces, body.values);
