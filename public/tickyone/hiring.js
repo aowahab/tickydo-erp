@@ -4,6 +4,12 @@ const TickyHiring = (() => {
   const jobStages = { pending: "Awaiting review", approved: "Approved", declined: "Declined", posted: "Posted", closed: "Closed" };
   const applicantStages = { received: "Received", shortlisted: "Shortlisted", interview: "Interview scheduled", interviewed: "Interviewed",
     "offer-review": "Offer review", offered: "Offered", accepted: "Accepted", declined: "Declined", rejected: "Rejected", withdrawn: "Withdrawn" };
+  const events = {
+    "application-shortlist": "Shortlisted", "application-interview": "Interview scheduled", "application-evaluate": "Interview evaluated",
+    "application-reject": "Application closed", "application-offer-propose": "Offer proposed", "application-offer-approve": "Offer approved",
+    "application-offer-return": "Offer returned", "application-offer-publish": "Offer published", "careers-offer-answer": "Offer answered",
+    "careers-withdraw": "Application withdrawn",
+  };
   const time = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Dhaka" });
   const dateLabel = (stamp) => time.format(new Date(stamp)) + " Dhaka";
   const sampleJobs = [{
@@ -15,6 +21,12 @@ const TickyHiring = (() => {
     id: "sample-hiring-applicant", jobId: "sample-hiring-job", title: "Operations trainee", applicant: "Fictional applicant",
     email: "sample@example.invalid", statement: "I helped review the inventory records for a class project.", stage: "received",
     submittedAt: new Date().toISOString(),
+    history: [],
+  }, {
+    id: "sample-hiring-ready", jobId: "sample-hiring-job", title: "Operations trainee", applicant: "Fictional interviewed applicant",
+    email: "interview@example.invalid", statement: "A fictional example of an already evaluated interview.", stage: "interviewed",
+    recommendation: "advance", interviewAt: new Date(Date.now() - 3600000).toISOString(), interviewLocation: "Sample reception",
+    submittedAt: new Date(Date.now() - 86400000).toISOString(), history: [],
   }];
   let state = {};
   const clear = () => { state = {}; };
@@ -56,7 +68,10 @@ const TickyHiring = (() => {
           next: null,
         };
       }
-      return sampleApplicants.find(({ id }) => id === values.id);
+      const applicant = sampleApplicants.find(({ id }) => id === values.id);
+      return { ...applicant, canReviewOffer: applicant.offer?.status === "pending",
+        canEvaluate: ["interview", "interviewed"].includes(applicant.stage),
+        canProposeOffer: applicant.stage === "interviewed" && applicant.recommendation === "advance" };
     }
 
     function read(action, values = {}) {
@@ -65,6 +80,29 @@ const TickyHiring = (() => {
 
     async function change(action, values) {
       if (save) return save(action, { company: company.name, ...values });
+      if (action.startsWith("application-")) {
+        const row = sampleApplicants.find(({ id }) => id === values.id);
+        const at = new Date().toISOString();
+        if (action === "application-shortlist") row.stage = "shortlisted";
+        else if (action === "application-interview") {
+          const starts = TickyRoomTime.parseLocal(values.starts);
+          if (!starts || starts <= Date.now() || !values.location.trim()) throw Error("Enter a future time and location.");
+          Object.assign(row, { stage: "interview", interviewAt: new Date(starts).toISOString(), interviewLocation: values.location.trim() });
+        } else if (action === "application-evaluate") Object.assign(row, { stage: "interviewed", recommendation: values.recommendation });
+        else if (action === "application-reject") row.stage = "rejected";
+        else if (action === "application-offer-propose") {
+          const reply = TickyRoomTime.parseLocal(values.replyBy);
+          const start = TickyRoomTime.dayWindow(values.startOn);
+          if (!reply || reply <= Date.now() || !start || reply >= Date.parse(start[0]) || !values.terms.trim()) throw Error("Enter terms and valid offer dates.");
+          row.offer = { version: (row.offer?.version || 0) + 1, status: "pending", startOn: values.startOn,
+            replyBy: new Date(reply).toISOString(), terms: values.terms.trim() };
+          row.stage = "offer-review";
+        } else if (action === "application-offer-approve") row.offer.status = "approved";
+        else if (action === "application-offer-return") Object.assign(row, { stage: "interviewed", offer: { ...row.offer, status: "returned" } });
+        else Object.assign(row, { stage: "offered", offer: { ...row.offer, status: "offered" } });
+        row.history.unshift({ actor: "Sample HR", action, note: values.note, at });
+        return;
+      }
       if (action === "job-propose") {
         const site = company.sites.find(({ id }) => id === values.siteId);
         if (!site || !values.title.trim() || !values.description.trim() || !values.department.trim() ||
@@ -128,11 +166,43 @@ const TickyHiring = (() => {
     }
 
     function applicant(record) {
+      const command = (action, title, fields = []) => btn(title, () => modal(title, fields,
+        (values) => change(action, { ...values, id: record.id, version: record.offer?.version }), record.applicant));
+      const note = [["note", "Reason", "textarea"]];
+      const controls = [];
+      if (operator && record.stage === "received") controls.push(command("application-shortlist", "Shortlist", note));
+      if (operator && ["shortlisted", "interview"].includes(record.stage)) controls.push(command("application-interview", "Schedule interview", [
+        ["starts", "Interview time (Dhaka)", "datetime-local", TickyRoomTime.localInput(Date.now() + 3600000)],
+        ["location", "Interview location"],
+      ]));
+      if (operator && record.canEvaluate) controls.push(command("application-evaluate", "Record evaluation", [
+        ["recommendation", "Recommendation", [["advance", "Advance"], ["hold", "Hold"], ["decline", "Decline"]]],
+        ["note", "Interview evidence", "textarea"],
+      ]));
+      if (operator && ["received", "shortlisted", "interview", "interviewed"].includes(record.stage)) {
+        controls.push(command("application-reject", "Close application", note));
+      }
+      if (operator && record.canProposeOffer) controls.push(command("application-offer-propose", "Propose offer", [
+        ["startOn", "Proposed start date", "date", TickyRoomTime.localInput(Date.now() + 14 * 86400000).slice(0, 10)],
+        ["replyBy", "Reply by (Dhaka)", "datetime-local", TickyRoomTime.localInput(Date.now() + 7 * 86400000)],
+        ["terms", "Offer terms", "textarea"],
+      ]));
+      if (review && record.canReviewOffer) controls.push(command("application-offer-approve", "Approve offer"),
+        command("application-offer-return", "Return offer", note));
+      if (operator && record.stage === "offer-review" && record.offer?.status === "approved" && !record.offer.expired) {
+        controls.push(command("application-offer-publish", "Release offer"));
+      }
+      const interview = record.interviewAt ? el("p", "Interview · " + dateLabel(record.interviewAt) + " · " + record.interviewLocation) : null;
+      const offer = record.offer ? box("room-card", el("h3", "Offer version " + record.offer.version),
+        el("p", "Start " + record.offer.startOn + " · Reply by " + dateLabel(record.offer.replyBy) + " · " + (record.offer.expired ? "Expired" : record.offer.status)),
+        box("notice-copy", record.offer.terms)) : null;
+      const history = record.history?.length ? el("details", el("summary", "Application history"), el("ul", ...record.history.map((event) =>
+        el("li", events[event.action], " · " + event.actor + " · " + dateLabel(event.at), event.note ? el("p", event.note) : null)))) : null;
       output.replaceChildren(el("article", box("line", el("h2", record.applicant),
         btn("Back to applications", () => move("applications", { jobId: record.jobId }))),
       el("p", [record.title, applicantStages[record.stage], dateLabel(record.submittedAt)].join(" · ")),
-      record.email ? el("p", record.email) : null, el("h3", "Application statement"),
-      box("notice-copy", record.statement || "No statement supplied.")));
+      record.email ? el("p", record.email) : null, interview, box("actions", controls), el("h3", "Application statement"),
+      box("notice-copy", record.statement || "No statement supplied."), offer, history));
     }
 
     async function load(cursor) {

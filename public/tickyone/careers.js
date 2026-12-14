@@ -56,12 +56,13 @@ async function request(action, values, code) {
     if (action === "list") return { jobs: samples, next: null };
     if (action === "apply") {
       if (!sampleApplications.has(values.tracking)) sampleApplications.set(values.tracking, {
-        title: samples[0].title, company: samples[0].company, stage: "received", submittedAt: new Date().toISOString(),
+        title: samples[0].title, company: samples[0].company, stage: "received", submittedAt: new Date().toISOString(), canWithdraw: true,
       });
       return { received: true };
     }
     const tracked = sampleApplications.get(code);
     if (!tracked) throw Error("Tracking access denied.");
+    if (action === "withdraw") Object.assign(tracked, { stage: "withdrawn", canWithdraw: false });
     return tracked;
   }
   const response = await fetch("/api/tickyone", {
@@ -157,19 +158,45 @@ function track(existing = "") {
   const result = el("div");
   result.setAttribute("role", "status");
   const form = el("form", el("label", "Private tracking code", code), actions(submit, button("Back to openings", () => openings())));
-  form.onsubmit = async (event) => {
-    event.preventDefault();
+  async function showStatus(tracking) {
     submit.disabled = true;
     result.replaceChildren(el("p", "Checking application…"));
     try {
-      const data = await request("status", undefined, code.value.trim());
-      if (result.isConnected) result.replaceChildren(el("div", el("h2", data.title), el("p", data.company),
-        el("strong", labels[data.stage]), el("p", "Submitted " + labelTime(data.submittedAt))));
+      const data = await request("status", undefined, tracking);
+      if (!result.isConnected) return;
+      const error = el("output");
+      error.setAttribute("role", "status");
+      const act = (action, caption, values) => button(caption, async (event) => {
+        if (!window.confirm(caption + "?")) return;
+        const control = event.currentTarget;
+        control.disabled = true;
+        try {
+          await request(action, values, tracking);
+          if (result.isConnected) await showStatus(tracking);
+        } catch (failure) {
+          error.textContent = failure.message;
+          control.disabled = false;
+        }
+      });
+      const interview = data.interviewAt ? el("p", "Interview · " + labelTime(data.interviewAt) + " · " + data.interviewLocation) : null;
+      const offer = data.offer ? el("div", el("h3", "Offer version " + data.offer.version),
+        el("p", "Proposed start " + data.offer.startOn + " · Reply by " + labelTime(data.offer.replyBy)),
+        el("p", data.offer.terms), data.stage === "offered" && !data.offer.canRespond ? el("p", "The reply deadline has passed.") : null,
+        data.offer.canRespond ? actions(
+          act("offer-answer", "Accept offer", { version: data.offer.version, choice: "accept" }),
+          act("offer-answer", "Decline offer", { version: data.offer.version, choice: "decline" })) : null) : null;
+      result.replaceChildren(el("div", el("h2", data.title), el("p", data.company),
+        el("strong", labels[data.stage]), el("p", "Submitted " + labelTime(data.submittedAt)), interview, offer,
+        data.canWithdraw ? actions(act("withdraw", "Withdraw application")) : null, error));
     } catch (error) {
       if (result.isConnected) result.replaceChildren(el("p", error.message));
     } finally {
       submit.disabled = false;
     }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    showStatus(code.value.trim());
   };
   screen("Track application", form, result);
 }

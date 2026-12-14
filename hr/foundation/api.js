@@ -33,6 +33,7 @@ const examBank = require("./exam-bank");
 const examAttempts = require("./exam-attempts");
 const knowledge = require("./knowledge");
 const hiring = require("./hiring");
+const hiringWorkflow = require("./hiring-workflow");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -346,7 +347,8 @@ async function write(tx, kind, claims, context, body) {
     return;
   }
   if (workspaceApps.moduleFor(body.action) === "hiring") {
-    await hiring.change(tx, claims, context.actor.name, entity, body.action, body.values);
+    if (hiring.jobActions.has(body.action)) await hiring.change(tx, claims, context.actor.name, entity, body.action, body.values);
+    else await hiringWorkflow.change(tx, kind, claims, context.actor.name, entity, body.action, body.values);
     return;
   }
   if (workspaceApps.moduleFor(body.action) === "notices") {
@@ -443,6 +445,11 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       const result = await db.tx((tx) => hiring.publicRequest(tx, db.kind, body.action, body.values, headers.authorization));
       return response(200, result);
     }
+    if (hiringWorkflow.publicActions.has(body.action)) {
+      const db = await openDatabase();
+      const result = await db.tx((tx) => hiringWorkflow.publicChange(tx, db.kind, body.action, body.values, headers.authorization));
+      return response(200, result);
+    }
     const issuedDigest = accessKeys.issuedKeyDigest(headers.authorization);
     const configured = issuedDigest ? null : verifyKey(headers.authorization);
     const db = await openDatabase();
@@ -483,7 +490,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "policy-ask") return knowledge.ask(tx, claims, context.workspaces, body.values);
       if (body.action === "hiring-list") return hiring.list(tx, claims, context.workspaces, body.values);
       if (body.action === "hiring-applications") return hiring.applicants(tx, claims, context.workspaces, body.values);
-      if (body.action === "hiring-applicant") return hiring.applicant(tx, claims, context.workspaces, body.values);
+      if (body.action === "hiring-applicant") return hiringWorkflow.detail(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       const change = body.action ? await write(tx, db.kind, claims, context, body) : undefined;
       const workspace = await read(tx, claims, context);

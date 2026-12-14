@@ -103,7 +103,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
       "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
-      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake"]);
+      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -2195,7 +2195,7 @@ test("approved requisitions collect scoped applications with private tracking an
     if (result.status === 200) revision = result.body.revision;
     return result;
   };
-  const job = { title: "Fictional analyst", department: "Operations", siteId: "hq", headcount: 2, description: "Reconcile fictional operational records." };
+  const job = { title: "Fictional analyst", department: "Operations", siteId: "hq", headcount: 1, description: "Reconcile fictional operational records." };
   assert.equal((await change("a", "job-propose", { ...job, headcount: 0 })).status, 400);
   assert.equal((await change("a", "job-propose", job)).status, 200);
   const [pending] = (await reader("a", "hiring-list")).body.entries;
@@ -2227,11 +2227,52 @@ test("approved requisitions collect scoped applications with private tracking an
   assert.equal((await reader("b", "hiring-applicant", { id: application.id })).status, 404);
   assert.equal((await careers("status", undefined, "app_" + "2".repeat(64))).status, 403);
   const receipt = await careers("status", undefined, tracking);
-  assert.deepEqual(receipt.body, { title: job.title, company, stage: "received", submittedAt: "2026-12-14T04:00:00.000Z" });
+  assert.deepEqual(receipt.body, { title: job.title, company, stage: "received", submittedAt: "2026-12-14T04:00:00.000Z", canWithdraw: true });
+  const otherTracking = "app_" + "4".repeat(64);
+  assert.equal((await careers("apply", { ...values, tracking: otherTracking, applicant: "Other sample applicant" })).status, 200);
+  const other = (await reader("a", "hiring-applications", { jobId: pending.id })).body.entries.find(({ id }) => id !== application.id);
   t.mock.timers.setTime(Date.parse("2026-12-14T05:00:00.000Z"));
   assert.deepEqual((await careers("list", { tenant })).body.jobs, []);
   assert.equal((await careers("apply", { ...values, tracking: "app_" + "3".repeat(64) })).status, 404);
   assert.equal((await careers("apply", values)).status, 200);
   assert.equal((await careers("status", undefined, tracking)).status, 200);
   assert.equal((await change("a", "job-close", { id: pending.id })).status, 200);
+
+  const update = (account, type, fields = {}, id = application.id) => change(account, type, { id, ...fields });
+  const interview = { starts: "2026-12-14T11:20", location: "Fictional reception" };
+  assert.equal((await update("a", "application-interview", interview)).status, 409);
+  for (const { id } of [application, other]) {
+    assert.equal((await update("a", "application-shortlist", { note: "Meets documented sample criteria." }, id)).status, 200);
+    assert.equal((await update("a", "application-interview", interview, id)).status, 200);
+  }
+  const scheduled = (await careers("status", undefined, tracking)).body;
+  assert.deepEqual([scheduled.interviewAt, scheduled.interviewLocation], ["2026-12-14T05:20:00.000Z", interview.location]);
+  const evaluation = { recommendation: "advance", note: "The fictional checklist and source evidence were reviewed by HR." };
+  assert.equal((await update("a", "application-evaluate", evaluation)).status, 409);
+  t.mock.timers.setTime(Date.parse("2026-12-14T05:20:00.000Z"));
+  const offer = { startOn: "2026-12-20", replyBy: "2026-12-16T12:00", terms: "Fictional role with the standard onboarding terms." };
+  for (const { id } of [application, other]) {
+    assert.equal((await update("a", "application-evaluate", evaluation, id)).status, 200);
+    assert.equal((await update("a", "application-offer-propose", offer, id)).status, 200);
+  }
+  assert.equal((await careers("status", undefined, tracking)).body.offer, undefined);
+  assert.equal((await update("d", "application-offer-approve", { version: 1 })).status, 403);
+  assert.equal((await update("a", "application-offer-publish", { version: 1 })).status, 409);
+  for (const { id } of [application, other]) {
+    assert.equal((await update("c", "application-offer-approve", { version: 1 }, id)).status, 200);
+  }
+  assert.equal((await update("a", "application-offer-publish", { version: 1 })).status, 200);
+  assert.equal((await update("a", "application-offer-publish", { version: 1 }, other.id)).status, 409);
+  assert.equal((await careers("offer-answer", { choice: "accept", version: 1 }, otherTracking)).status, 409);
+  const receivedOffer = (await careers("status", undefined, tracking)).body;
+  assert.deepEqual([receivedOffer.stage, receivedOffer.offer.terms, receivedOffer.offer.canRespond], ["offered", offer.terms, true]);
+  assert.equal((await careers("offer-answer", { choice: "accept", version: 2 }, tracking)).status, 409);
+  for (let i = 0; i < 2; i++) assert.deepEqual((await careers("offer-answer", { choice: "accept", version: 1 }, tracking)).body, { stage: "accepted" });
+  assert.equal((await careers("withdraw", undefined, tracking)).status, 409);
+  assert.equal((await update("a", "application-offer-publish", { version: 1 }, other.id)).status, 409);
+  assert.deepEqual((await careers("withdraw", undefined, otherTracking)).body, { stage: "withdrawn" });
+  const record = (await reader("a", "hiring-applicant", { id: application.id })).body;
+  assert.deepEqual(record.history.map(({ action }) => action), ["careers-offer-answer", "application-offer-publish",
+    "application-offer-approve", "application-offer-propose", "application-evaluate", "application-interview", "application-shortlist"]);
+  assert.equal(record.history[0].actor, "Applicant");
 });

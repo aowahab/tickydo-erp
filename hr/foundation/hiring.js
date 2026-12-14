@@ -198,14 +198,23 @@ async function publicStatus(tx, authorization) {
     throw new AppError(403, "Tracking access denied.");
   }
   const token = authorization.slice(7);
-  const row = await tx.get(`SELECT a.stage,a.submitted_at AS "submittedAt",j.title,e.name AS company,m.modules
+  const row = await tx.get(`SELECT a.stage,a.submitted_at AS "submittedAt",j.title,e.name AS company,m.modules,
+      a.interview_at AS "interviewAt",a.interview_location AS "interviewLocation",
+      o.version,o.start_on AS "startOn",o.reply_by AS "replyBy",o.terms
     FROM tickyone_hiring_application a JOIN tickyone_hiring_job j ON j.tenant_id=a.tenant_id AND j.entity_id=a.entity_id AND j.id=a.job_id
     JOIN tickyone_entity e ON e.tenant_id=a.tenant_id AND e.id=a.entity_id
     JOIN tickyone_module_selection m ON m.tenant_id=a.tenant_id AND m.entity_id=a.entity_id
+    LEFT JOIN tickyone_hiring_offer o ON o.tenant_id=a.tenant_id AND o.entity_id=a.entity_id AND o.application_id=a.id
+      AND o.version=(SELECT MAX(item.version) FROM tickyone_hiring_offer item
+        WHERE item.tenant_id=a.tenant_id AND item.entity_id=a.entity_id AND item.application_id=a.id)
     WHERE a.tracking_digest=?`, [digest(token)]);
   if (!row || !selected(row.modules).includes("hiring")) throw new AppError(403, "Tracking access denied.");
-  const { modules, ...result } = row;
-  return result;
+  const { modules, interviewAt, interviewLocation, version, startOn, replyBy, terms, ...result } = row;
+  const offer = ["offered", "accepted", "declined"].includes(result.stage) && version ? {
+    version, startOn, replyBy, terms, canRespond: result.stage === "offered" && replyBy > new Date().toISOString(),
+  } : null;
+  return { ...result, ...(result.stage === "interview" && interviewAt ? { interviewAt, interviewLocation } : {}),
+    ...(offer ? { offer } : {}), canWithdraw: !["accepted", "declined", "rejected", "withdrawn"].includes(result.stage) };
 }
 
 async function publicRequest(tx, kind, action, values, authorization) {
