@@ -5,6 +5,7 @@ const { validId, safeLabel } = require("./policy");
 const { advanceCompanyRevision } = require("./store");
 const { localInput, dayWindow } = require("../../public/tickyone/room-time");
 
+const availabilityActions = ["seat-pause", "seat-resume"];
 const validDay = (day) => typeof day === "string" && Boolean(dayWindow(day));
 const dhakaDay = (now) => localInput(now).slice(0, 10);
 const activeEmployee = (entity) => Boolean(entity.employee_id) && JSON.parse(entity.content).staff
@@ -22,7 +23,7 @@ async function list(tx, claims, workspaces, values = {}) {
   if (!selected.length) throw new AppError(403, "Seat booking is unavailable for this selection.");
   const companies = [];
   for (const entity of selected) {
-    const rows = await tx.all(`SELECT d.id,d.name,s.name AS site,b.id AS booking_id,b.employee_id
+    const rows = await tx.all(`SELECT d.id,d.name,d.paused_at,s.name AS site,b.id AS booking_id,b.employee_id
       FROM tickyone_seat d
       JOIN tickyone_site s ON s.tenant_id=d.tenant_id AND s.entity_id=d.entity_id AND s.id=d.site_id
       LEFT JOIN tickyone_seat_booking b ON b.tenant_id=d.tenant_id AND b.entity_id=d.entity_id
@@ -35,7 +36,7 @@ async function list(tx, claims, workspaces, values = {}) {
       const mine = owns(row);
       const canCancel = Boolean(row.booking_id) && day >= today && (mine || role === "hr");
       return {
-        id: row.id, name: row.name, site: row.site, booked: Boolean(row.booking_id), mine,
+        id: row.id, name: row.name, site: row.site, paused: Boolean(row.paused_at), booked: Boolean(row.booking_id), mine,
         ...(canCancel ? { bookingId: row.booking_id } : {}),
       };
     });
@@ -46,7 +47,8 @@ async function list(tx, claims, workspaces, values = {}) {
 
 async function change(tx, claims, actor, entity, action, values) {
   const { tenantId, subjectId, role } = claims;
-  if ((action === "seat-create" && role !== "hr") ||
+  const changingAvailability = availabilityActions.includes(action);
+  if (((action === "seat-create" || changingAvailability) && role !== "hr") ||
       (action === "seat-book" && role !== "employee") ||
       (action === "seat-cancel" && !["hr", "employee"].includes(role))) throw new AppError(403, "Seat booking change access denied.");
 
@@ -56,7 +58,7 @@ async function change(tx, claims, actor, entity, action, values) {
   const now = Date.now();
   const today = dhakaDay(now);
   const at = new Date(now).toISOString();
-  const id = action === "seat-cancel" ? values.id : crypto.randomUUID();
+  const id = action === "seat-cancel" || changingAvailability ? values.id : crypto.randomUUID();
   if (action === "seat-create") {
     const name = safeLabel(values.name);
     if (!validId(values.siteId) || !await tx.get("SELECT id FROM tickyone_site WHERE tenant_id=? AND entity_id=? AND id=?",
@@ -64,14 +66,21 @@ async function change(tx, claims, actor, entity, action, values) {
     const created = await tx.get(`INSERT INTO tickyone_seat (tenant_id,entity_id,id,site_id,name)
       VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id`, [...scope, id, values.siteId, name]);
     if (!created) throw new AppError(409, "A desk with that name already exists at this site.");
+  } else if (changingAvailability) {
+    const desk = validId(id) && await tx.get("SELECT paused_at FROM tickyone_seat WHERE tenant_id=? AND entity_id=? AND id=?", [...scope, id]);
+    if (!desk) throw new AppError(404, "Desk unavailable in this company.");
+    const pause = action === "seat-pause";
+    if (pause === Boolean(desk.paused_at)) throw new AppError(409, pause ? "This desk is already paused." : "This desk is already active.");
+    await tx.run("UPDATE tickyone_seat SET paused_at=? WHERE tenant_id=? AND entity_id=? AND id=?", [pause ? at : null, ...scope, id]);
   } else if (action === "seat-book") {
     const { day, seatId } = values;
     if (!validDay(day) || day < today) throw new AppError(400, "Choose today or a future date in Dhaka.");
     if (!activeEmployee(entity) || (values.employeeId !== undefined && values.employeeId !== entity.employee_id)) {
       throw new AppError(403, "An active employee assignment is required for your own booking.");
     }
-    if (!validId(seatId) || !await tx.get("SELECT id FROM tickyone_seat WHERE tenant_id=? AND entity_id=? AND id=?",
-      [...scope, seatId])) throw new AppError(404, "Desk unavailable in this company.");
+    const desk = validId(seatId) && await tx.get("SELECT paused_at FROM tickyone_seat WHERE tenant_id=? AND entity_id=? AND id=?", [...scope, seatId]);
+    if (!desk) throw new AppError(404, "Desk unavailable in this company.");
+    if (desk.paused_at) throw new AppError(409, "This desk is paused for new bookings.");
     const saved = await tx.get(`INSERT INTO tickyone_seat_booking
       (tenant_id,entity_id,id,seat_id,employee_id,subject_id,day,created_at) VALUES (?,?,?,?,?,?,?,?)
       ON CONFLICT DO NOTHING RETURNING id`, [...scope, id, seatId, entity.employee_id, subjectId, day, at]);

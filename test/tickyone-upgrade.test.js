@@ -66,6 +66,7 @@ test("upgrading an existing P1 SQLite database preserves its records, access, an
     assert.ok(migrations.some(({ id }) => id === "018-notice-assistant"));
     assert.ok(migrations.some(({ id }) => id === "019-workplace-lunch"));
     assert.ok(migrations.some(({ id }) => id === "020-workplace-seats"));
+    assert.ok(migrations.some(({ id }) => id === "021-seat-availability"));
     const queue = await db.get("SELECT kind,status,notice_id FROM tickyone_notification_outbox WHERE tenant_id='older'");
     assert.deepEqual({ ...queue }, { kind: "decision", status: "queued", notice_id: "pay:sample:Released" });
     const response = await handle({ method: "POST", headers: { authorization, "content-type": "application/json" }, body: {} });
@@ -76,5 +77,27 @@ test("upgrading an existing P1 SQLite database preserves its records, access, an
   } finally {
     await db?.close();
     await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("adding desk availability keeps pre-existing desks active and reservations intact", async () => {
+  const db = openSqlite(":memory:");
+  try {
+    await db.exec(require("../hr/foundation/migrations/001-organization"));
+    await db.exec(require("../hr/foundation/migrations/020-workplace-seats"));
+    await db.run("INSERT INTO tickyone_tenant (id,name) VALUES ('sample','Sample Group')");
+    await db.run("INSERT INTO tickyone_entity (tenant_id,id,name) VALUES ('sample','company','Sample Company')");
+    await db.run("INSERT INTO tickyone_site (tenant_id,entity_id,id,name) VALUES ('sample','company','hq','Head Office')");
+    await db.run("INSERT INTO tickyone_subject (tenant_id,id,name,enabled) VALUES ('sample','employee','Sample Employee',1)");
+    await db.run("INSERT INTO tickyone_seat (tenant_id,entity_id,id,site_id,name) VALUES ('sample','company','desk','hq','A-01')");
+    await db.run(`INSERT INTO tickyone_seat_booking (tenant_id,entity_id,id,seat_id,employee_id,subject_id,day,created_at)
+      VALUES ('sample','company','booking','desk','staff','employee','2099-05-10','2026-01-01T00:00:00.000Z')`);
+    await db.exec(require("../hr/foundation/migrations/021-seat-availability"));
+    const desk = await db.get("SELECT id,name,paused_at FROM tickyone_seat");
+    assert.deepEqual({ ...desk }, { id: "desk", name: "A-01", paused_at: null });
+    const booking = await db.get("SELECT id,seat_id,day,cancelled_at FROM tickyone_seat_booking");
+    assert.deepEqual({ ...booking }, { id: "booking", seat_id: "desk", day: "2099-05-10", cancelled_at: null });
+  } finally {
+    await db.close();
   }
 });

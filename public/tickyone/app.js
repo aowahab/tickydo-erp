@@ -1250,10 +1250,16 @@ function seatBoard(tools) {
       demoDesks.push({ id: crypto.randomUUID(), name, company: values.company, site: site.name });
     } else if (action === "seat-book") {
       const { desks, canBook } = sandboxBoard(values.company);
-      if (!canBook || !desks.some(({ id, booked }) => id === values.seatId && !booked)) {
+      const desk = desks.find(({ id }) => id === values.seatId);
+      if (desk?.paused) throw Error("This desk is paused for new bookings.");
+      if (!canBook || !desk || desk.booked) {
         throw Error("This desk is taken or you already have a desk for this date.");
       }
       demoSeatBookings.push({ ...values, id: crypto.randomUUID(), mine: true });
+    } else if (action === "seat-pause" || action === "seat-resume") {
+      const desk = demoDesks.find(({ id, company }) => id === values.id && company === values.company);
+      if (!desk) throw Error("Desk unavailable in this company.");
+      desk.paused = action === "seat-pause";
     } else {
       const index = demoSeatBookings.findIndex(({ id, mine }) => id === values.id && mine);
       if (index < 0) throw Error("Booking unavailable.");
@@ -1263,19 +1269,25 @@ function seatBoard(tools) {
 
   function companyBoard({ id, company: name, desks, canBook, hasBooking }) {
     const sites = workspace ? user.entities.find((entity) => entity.id === id)?.sites || [] : sandboxSites(name);
-    const add = ["hr", "demo"].includes(user.role) && sites.length ? btn("Add desk", () => modal("Add desk", [
+    const manage = ["hr", "demo"].includes(user.role);
+    const add = manage && sites.length ? btn("Add desk", () => modal("Add desk", [
       ["name", "Desk name"], ["siteId", "Site", sites.map((site) => [site.id, site.name])],
     ], (values) => change("seat-create", { ...values, company: name }))) : null;
-    const summary = hasBooking ? "You have a desk for this date." : desks.filter(({ booked }) => !booked).length + " available";
+    const summary = hasBooking ? "You have a desk for this date." : desks.filter(({ booked, paused }) => !booked && !paused).length + " available";
     return el("article", box("line", el("h2", name), add), desks.length ? el("p", summary) : null,
       desks.length ? desks.map((desk) => {
         const note = desk.site + " · " + seatDay;
-        const status = desk.mine ? "Your booking" : desk.booked ? "Booked" : "Available";
+        const status = [desk.mine ? "Your booking" : desk.booked ? "Booked" : "", desk.paused ? "Paused" : ""]
+          .filter(Boolean).join(" · ") || "Available";
         const cancel = desk.bookingId ? btn("Cancel booking", () => modal("Cancel " + desk.name, [],
           () => change("seat-cancel", { company: name, id: desk.bookingId }), note)) : null;
-        const book = canBook && !desk.booked ? btn("Book desk", () => modal("Book " + desk.name, [],
+        const book = canBook && !desk.booked && !desk.paused ? btn("Book desk", () => modal("Book " + desk.name, [],
           () => change("seat-book", { company: name, seatId: desk.id, day: seatDay }), note)) : null;
-        return box("room-card", box("line", el("h3", desk.name), cancel || book), el("p", desk.site + " · " + status));
+        const availability = desk.paused ? "Resume" : "Pause";
+        const toggle = manage ? btn(availability + " desk", () => modal(availability + " " + desk.name, [],
+          () => change(desk.paused ? "seat-resume" : "seat-pause", { company: name, id: desk.id }),
+          desk.paused ? "Employees can book this desk again." : "New bookings will be blocked. Existing bookings will stay active.")) : null;
+        return box("room-card", box("line", el("h3", desk.name), box("actions", cancel || book, toggle)), el("p", desk.site + " · " + status));
       }) : el("p", "No desks have been added at this company."));
   }
 

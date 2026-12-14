@@ -59,7 +59,8 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
-      "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch", "020-workplace-seats"]);
+      "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
+      "020-workplace-seats", "021-seat-availability"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -1288,13 +1289,33 @@ test("seat booking scopes desks, enforces one per day, and releases cancelled de
   revision = separateDay.body.revision;
 
   const cancel = (account, id) => action(account, revision, "seat-cancel", { company, id });
+  const setAvailability = (account, type) => action(account, revision, type, { company, id: first.id });
   assert.equal((await cancel(other, mine.bookingId)).status, 403);
   const betaRevision = (await request("b")).body.revision;
   assert.equal((await action("b", betaRevision, "seat-cancel", { company, id: mine.bookingId })).status, 404);
+  assert.equal((await action("b", betaRevision, "seat-pause", { company, id: first.id })).status, 404);
+  assert.equal((await setAvailability(other, "seat-pause")).status, 403);
+  assert.equal((await setAvailability("c", "seat-pause")).status, 403);
+  const paused = await setAvailability("a", "seat-pause");
+  assert.equal(paused.status, 200);
+  const staleRevision = revision;
+  revision = paused.body.revision;
+  assert.equal((await action(other, staleRevision, "seat-book", { company, seatId: first.id, day: tomorrow })).status, 409);
+  assert.equal((await setAvailability("a", "seat-pause")).status, 409);
+  assert.deepEqual((await list(winner)).body.companies[0].desks[0], { ...mine, paused: true });
+  assert.deepEqual((await list("c")).body.companies[0].desks[0], { ...first, booked: true, paused: true });
   const released = await cancel(winner, mine.bookingId);
   assert.equal(released.status, 200);
   revision = released.body.revision;
   assert.equal((await cancel(winner, mine.bookingId)).status, 409);
+  const blocked = await book(other);
+  assert.equal(blocked.status, 409);
+  assert.match(blocked.body.error, /paused/);
+  assert.equal((await setAvailability(other, "seat-resume")).status, 403);
+  const resumed = await setAvailability("a", "seat-resume");
+  assert.equal(resumed.status, 200);
+  revision = resumed.body.revision;
+  assert.deepEqual((await list("c")).body.companies[0].desks[0], first);
   const replacement = await book(other);
   assert.equal(replacement.status, 200);
   revision = replacement.body.revision;
@@ -1304,4 +1325,7 @@ test("seat booking scopes desks, enforces one per day, and releases cancelled de
   const { data } = (await request("a")).body;
   assert.equal(data.events.filter(({ action }) => action === "seat-book").length, 3);
   assert.equal(data.events.filter(({ action }) => action === "seat-cancel").length, 2);
+  for (const action of ["seat-pause", "seat-resume"]) {
+    assert.deepEqual(data.events.filter((event) => event.action === action).map(({ record }) => record), [first.id]);
+  }
 });

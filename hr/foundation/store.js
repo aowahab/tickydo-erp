@@ -24,6 +24,7 @@ const MIGRATIONS = [
   { id: "018-notice-assistant", statements: require("./migrations/018-notice-assistant") },
   { id: "019-workplace-lunch", statements: require("./migrations/019-workplace-lunch") },
   { id: "020-workplace-seats", statements: require("./migrations/020-workplace-seats") },
+  { id: "021-seat-availability", statements: require("./migrations/021-seat-availability") },
 ];
 let ready;
 
