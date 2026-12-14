@@ -62,7 +62,8 @@ async function request(action, values, code) {
     }
     const tracked = sampleApplications.get(code);
     if (!tracked) throw Error("Tracking access denied.");
-    if (action === "withdraw") Object.assign(tracked, { stage: "withdrawn", canWithdraw: false });
+    if (action === "withdraw") Object.assign(tracked, { stage: "withdrawn", canWithdraw: false, interviewAt: null });
+    if (action === "interview-answer") tracked.interviewResponse = values.choice;
     return tracked;
   }
   const response = await fetch("/api/tickyone", {
@@ -81,7 +82,14 @@ function trackingCode() {
 
 async function openings(cursor) {
   const result = el("div", el("p", "Loading openings…"));
-  screen("Open positions", actions(button("Track application", () => track())), result);
+  const practice = sample ? button("Try sample interview", () => {
+    const code = trackingCode();
+    sampleApplications.set(code, { title: samples[0].title, company: samples[0].company, stage: "interview", canWithdraw: true,
+      submittedAt: new Date().toISOString(), interviewAt: new Date(Date.now() + 86400000).toISOString(),
+      interviewLocation: "Sample reception", interviewVersion: 1, canRespondToInterview: true });
+    track(code, true);
+  }) : null;
+  screen("Open positions", actions(button("Track application", () => track()), practice), result);
   try {
     if (!sample && !tenant) {
       const demo = el("a", "Try sample careers");
@@ -149,7 +157,7 @@ function receipt(code) {
     }), button("Track application", () => track(code), true)), message);
 }
 
-function track(existing = "") {
+function track(existing = "", openImmediately = false) {
   const code = textInput("code", 68, "password");
   code.autocomplete = "off";
   code.value = existing;
@@ -166,19 +174,28 @@ function track(existing = "") {
       if (!result.isConnected) return;
       const error = el("output");
       error.setAttribute("role", "status");
-      const act = (action, caption, values) => button(caption, async (event) => {
+      const act = (action, caption, values) => button(caption, async () => {
         if (!window.confirm(caption + "?")) return;
-        const control = event.currentTarget;
-        control.disabled = true;
+        const controls = [submit, ...result.querySelectorAll("button")];
+        controls.forEach((control) => { control.disabled = true; });
         try {
           await request(action, values, tracking);
           if (result.isConnected) await showStatus(tracking);
         } catch (failure) {
           error.textContent = failure.message;
-          control.disabled = false;
+        } finally {
+          controls.forEach((control) => { control.disabled = false; });
         }
       });
-      const interview = data.interviewAt ? el("p", "Interview · " + labelTime(data.interviewAt) + " · " + data.interviewLocation) : null;
+      const responses = { confirmed: "Interview confirmed", reschedule: "New time requested" };
+      const interview = data.interviewAt ? el("div",
+        el("p", "Interview · " + labelTime(data.interviewAt) + " · " + data.interviewLocation),
+        data.interviewResponse ? el("p", responses[data.interviewResponse]) : null,
+        data.canRespondToInterview ? actions(
+          data.interviewResponse !== "confirmed" ? act("interview-answer", "Confirm interview",
+            { version: data.interviewVersion, choice: "confirmed" }) : null,
+          data.interviewResponse !== "reschedule" ? act("interview-answer", "Request a new time",
+            { version: data.interviewVersion, choice: "reschedule" }) : null) : null) : null;
       const offer = data.offer ? el("div", el("h3", "Offer version " + data.offer.version),
         el("p", "Proposed start " + data.offer.startOn + " · Reply by " + labelTime(data.offer.replyBy)),
         el("p", data.offer.terms), data.stage === "offered" && !data.offer.canRespond ? el("p", "The reply deadline has passed.") : null,
@@ -203,6 +220,7 @@ function track(existing = "") {
     showStatus(code.value.trim());
   };
   screen("Track application", form, result);
+  if (openImmediately) showStatus(existing);
 }
 
 openings();

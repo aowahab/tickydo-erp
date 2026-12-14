@@ -5,7 +5,7 @@ const { AppError } = require("../../lib/errors");
 const { validId, safeLabel } = require("./policy");
 const { advanceCompanyRevision } = require("./store");
 const { selected } = require("./modules");
-const { parseLocal } = require("../../public/tickyone/room-time");
+const { parseLocal, dayWindow, dayRange } = require("../../public/tickyone/room-time");
 const handoffs = require("./hiring-handoffs");
 
 const publicActions = new Set(["careers-list", "careers-apply", "careers-status"]);
@@ -85,6 +85,27 @@ async function applicant(tx, claims, workspaces, values) {
     WHERE a.tenant_id=? AND a.entity_id=? AND a.id=?`, [claims.tenantId, entity.id, values.id]);
   if (!row) throw new AppError(404, "Application unavailable.");
   return { ...row };
+}
+
+async function interviews(tx, claims, workspaces, values) {
+  const entity = workspace(claims, workspaces, values);
+  const { from, through, cursor } = values;
+  verifyCursor(cursor);
+  if (!dayRange(from, through, 31)) {
+    throw new AppError(400, "Choose up to 31 consecutive Dhaka calendar days.");
+  }
+  const [start] = dayWindow(from);
+  const [, end] = dayWindow(through);
+  const rows = await tx.all(`SELECT a.id,a.applicant,a.interview_at AS "interviewAt",a.interview_location AS "interviewLocation",
+      a.interview_response AS "interviewResponse",j.title
+    FROM tickyone_hiring_application a JOIN tickyone_hiring_job j ON j.tenant_id=a.tenant_id AND j.entity_id=a.entity_id AND j.id=a.job_id
+    WHERE a.tenant_id=? AND a.entity_id=? AND a.stage='interview' AND a.interview_at>=? AND a.interview_at<?
+      ${cursor ? "AND (a.interview_at>? OR (a.interview_at=? AND a.id>?))" : ""}
+    ORDER BY a.interview_at,a.id LIMIT ?`, [claims.tenantId, entity.id, start, end,
+    ...(cursor ? [cursor.at, cursor.at, cursor.id] : []), pageSize + 1]);
+  const entries = rows.slice(0, pageSize).map((row) => ({ ...row }));
+  const last = entries.at(-1);
+  return { entries, next: rows.length > pageSize ? { at: last.interviewAt, id: last.id } : null };
 }
 
 async function change(tx, claims, actor, entity, action, values) {
@@ -201,6 +222,7 @@ async function publicStatus(tx, authorization) {
   const token = authorization.slice(7);
   const row = await tx.get(`SELECT a.tenant_id,a.entity_id,a.id,a.stage,a.submitted_at AS "submittedAt",j.title,e.name AS company,m.modules,
       a.interview_at AS "interviewAt",a.interview_location AS "interviewLocation",
+      a.interview_response AS "interviewResponse",a.interview_version AS "interviewVersion",
       o.version,o.start_on AS "startOn",o.reply_by AS "replyBy",o.terms
     FROM tickyone_hiring_application a JOIN tickyone_hiring_job j ON j.tenant_id=a.tenant_id AND j.entity_id=a.entity_id AND j.id=a.job_id
     JOIN tickyone_entity e ON e.tenant_id=a.tenant_id AND e.id=a.entity_id
@@ -210,12 +232,14 @@ async function publicStatus(tx, authorization) {
         WHERE item.tenant_id=a.tenant_id AND item.entity_id=a.entity_id AND item.application_id=a.id)
     WHERE a.tracking_digest=?`, [digest(token)]);
   if (!row || !selected(row.modules).includes("hiring")) throw new AppError(403, "Tracking access denied.");
-  const { tenant_id, entity_id, id, modules, interviewAt, interviewLocation, version, startOn, replyBy, terms, ...result } = row;
+  const { tenant_id, entity_id, id, modules, interviewAt, interviewLocation, interviewResponse, interviewVersion, version, startOn, replyBy, terms, ...result } = row;
   const offer = ["offered", "accepted", "declined"].includes(result.stage) && version ? {
     version, startOn, replyBy, terms, canRespond: result.stage === "offered" && replyBy > new Date().toISOString(),
   } : null;
   const exams = selected(modules).includes("exams") ? await handoffs.exams(tx, [tenant_id, entity_id, id], true) : [];
-  return { ...result, ...(exams.length ? { exams } : {}), ...(result.stage === "interview" && interviewAt ? { interviewAt, interviewLocation } : {}),
+  const interview = result.stage === "interview" && interviewAt ?
+    { interviewAt, interviewLocation, interviewResponse, interviewVersion, canRespondToInterview: interviewAt > new Date().toISOString() } : null;
+  return { ...result, ...(exams.length ? { exams } : {}), ...interview,
     ...(offer ? { offer } : {}), canWithdraw: !["accepted", "declined", "rejected", "withdrawn"].includes(result.stage) };
 }
 
@@ -225,4 +249,4 @@ async function publicRequest(tx, kind, action, values, authorization) {
   return action === "careers-list" ? publicList(tx, kind, values) : publicApply(tx, kind, values);
 }
 
-module.exports = { list, applicants, applicant, change, publicActions, publicRequest, jobActions, workspace, text, digest, secret };
+module.exports = { list, applicants, applicant, interviews, change, publicActions, publicRequest, jobActions, workspace, text, digest, secret };

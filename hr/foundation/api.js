@@ -499,6 +499,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "policy-ask") return knowledge.ask(tx, claims, context.workspaces, body.values);
       if (body.action === "hiring-list") return hiring.list(tx, claims, context.workspaces, body.values);
       if (body.action === "hiring-applications") return hiring.applicants(tx, claims, context.workspaces, body.values);
+      if (body.action === "hiring-interviews") return hiring.interviews(tx, claims, context.workspaces, body.values);
       if (body.action === "hiring-applicant") return hiringWorkflow.detail(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       const change = body.action ? await write(tx, db.kind, claims, context, body) : undefined;

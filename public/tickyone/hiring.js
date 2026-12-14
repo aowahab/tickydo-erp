@@ -8,8 +8,9 @@ const TickyHiring = (() => {
     "application-shortlist": "Shortlisted", "application-interview": "Interview scheduled", "application-evaluate": "Interview evaluated",
     "application-reject": "Application closed", "application-offer-propose": "Offer proposed", "application-offer-approve": "Offer approved",
     "application-offer-return": "Offer returned", "application-offer-publish": "Offer published", "careers-offer-answer": "Offer answered",
-    "careers-withdraw": "Application withdrawn",
+    "careers-withdraw": "Application withdrawn", "careers-interview-answer": "Applicant responded to interview",
   };
+  const interviewReply = (value) => ({ confirmed: "Confirmed", reschedule: "New time requested" })[value] || "Awaiting response";
   const time = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Dhaka" });
   const dateLabel = (stamp) => time.format(new Date(stamp)) + " Dhaka";
   const sampleJobs = [{
@@ -31,6 +32,11 @@ const TickyHiring = (() => {
     id: "sample-hiring-accepted", jobId: "sample-hiring-job", title: "Operations trainee", applicant: "Fictional accepted applicant",
     email: "accepted@example.invalid", statement: "A sample accepted offer for testing the onboarding handoff.", stage: "accepted",
     submittedAt: new Date(Date.now() - 86400000).toISOString(), history: [],
+  }, {
+    id: "sample-hiring-interview", jobId: "sample-hiring-job", title: "Operations trainee", applicant: "Fictional scheduled applicant",
+    statement: "A fictional interview waiting for a new time.", stage: "interview", interviewResponse: "reschedule",
+    interviewAt: new Date(Date.now() + 86400000).toISOString(), interviewLocation: "Sample reception",
+    submittedAt: new Date(Date.now() - 86400000).toISOString(), history: [],
   }];
   let state = {};
   const clear = () => { state = {}; };
@@ -51,12 +57,13 @@ const TickyHiring = (() => {
     careers.href = tenant ? "careers.html?tenant=" + encodeURIComponent(tenant) : "careers.html?sample=1";
     careers.target = "_blank";
     careers.rel = "noopener noreferrer";
-    const nav = box("actions", el("label", "Hiring company", pick), careers);
+    const nav = box("actions", el("label", "Hiring company", pick), btn("Openings", () => move("jobs")),
+      btn("Interview agenda", () => move("interviews")), careers);
     output.before(nav);
     let generation = 0;
 
     function move(page, fields = {}) {
-      state = { companyId: company.id, page, jobStatus: state.jobStatus, ...fields };
+      state = { companyId: company.id, page, jobStatus: state.jobStatus, interviewDates: state.interviewDates, ...fields };
       load();
     }
 
@@ -72,13 +79,21 @@ const TickyHiring = (() => {
           next: null,
         };
       }
+      if (action === "hiring-interviews") {
+        if (!TickyRoomTime.dayRange(values.from, values.through, 31)) throw Error("Choose up to 31 consecutive Dhaka calendar days.");
+        const [start] = TickyRoomTime.dayWindow(values.from);
+        const [, end] = TickyRoomTime.dayWindow(values.through);
+        const jobIds = new Set(jobs.map(({ id }) => id));
+        return { entries: sampleApplicants.filter((row) => jobIds.has(row.jobId) && row.stage === "interview" &&
+          row.interviewAt >= start && row.interviewAt < end).sort((a, b) => a.interviewAt.localeCompare(b.interviewAt)), next: null };
+      }
       if (action === "exam-paper-list") {
         return { entries: [{ id: "sample-hiring-exam", title: "Audit entry assessment", opensAt: new Date(Date.now() + 3600000).toISOString(),
           closesAt: new Date(Date.now() + 7200000).toISOString() }], next: null };
       }
       const applicant = sampleApplicants.find(({ id }) => id === values.id);
       return { ...applicant, canReviewOffer: applicant.offer?.status === "pending",
-        canEvaluate: ["interview", "interviewed"].includes(applicant.stage),
+        canEvaluate: ["interview", "interviewed"].includes(applicant.stage) && Date.parse(applicant.interviewAt) <= Date.now(),
         canInviteExam: ["shortlisted", "interview", "interviewed"].includes(applicant.stage),
         canOnboard: applicant.stage === "accepted" && !applicant.onboarding,
         canProposeOffer: applicant.stage === "interviewed" && applicant.recommendation === "advance" };
@@ -109,7 +124,8 @@ const TickyHiring = (() => {
         else if (action === "application-interview") {
           const starts = TickyRoomTime.parseLocal(values.starts);
           if (!starts || starts <= Date.now() || !values.location.trim()) throw Error("Enter a future time and location.");
-          Object.assign(row, { stage: "interview", interviewAt: new Date(starts).toISOString(), interviewLocation: values.location.trim() });
+          Object.assign(row, { stage: "interview", interviewAt: new Date(starts).toISOString(), interviewLocation: values.location.trim(),
+            interviewResponse: null });
         } else if (action === "application-evaluate") Object.assign(row, { stage: "interviewed", recommendation: values.recommendation });
         else if (action === "application-reject") row.stage = "rejected";
         else if (action === "application-offer-propose") {
@@ -147,6 +163,37 @@ const TickyHiring = (() => {
     function pagination(cursor, next) {
       return cursor || next ? box("actions", cursor ? btn("First page", () => load()) : null,
         next ? btn("Next page", () => load(next)) : null) : null;
+    }
+
+    function interviews({ entries, next }, cursor) {
+      const date = (value) => {
+        const input = el("input");
+        input.type = "date";
+        input.required = true;
+        input.value = value;
+        return input;
+      };
+      const start = date(state.interviewDates.from);
+      const end = date(state.interviewDates.through);
+      const notice = el("output");
+      notice.setAttribute("role", "status");
+      const filters = el("form", el("label", "From (Dhaka)", start), el("label", "Through (Dhaka)", end),
+        el("button", "Show interviews"), notice);
+      filters.className = "audit-filters";
+      filters.onsubmit = (event) => {
+        event.preventDefault();
+        if (!TickyRoomTime.dayRange(start.value, end.value, 31)) {
+          notice.textContent = "Choose up to 31 consecutive Dhaka calendar days.";
+          return;
+        }
+        state.interviewDates = { from: start.value, through: end.value };
+        load();
+      };
+      const rows = entries.map((row) => box("room-card", box("line", el("h3", row.applicant), el("strong", interviewReply(row.interviewResponse))),
+        el("p", [row.title, dateLabel(row.interviewAt), row.interviewLocation].join(" · ")),
+        btn("Open application", () => move("applicant", { applicantId: row.id, fromAgenda: true }))));
+      output.replaceChildren(el("article", el("h2", "Interview agenda"), filters,
+        rows.length ? el("div", ...rows) : el("p", "No scheduled interviews in this date range."), pagination(cursor, next)));
     }
 
     function jobs({ entries, next }, cursor) {
@@ -228,9 +275,10 @@ const TickyHiring = (() => {
       ], (values) => change("application-onboard", { ...values, id: record.id }),
       record.applicant + " · " + record.title + (record.offer?.startOn ? " · Start " + record.offer.startOn : ""))));
       if (operator && record.stage === "received") controls.push(command("application-shortlist", "Shortlist", note));
-      if (operator && ["shortlisted", "interview"].includes(record.stage)) controls.push(command("application-interview", "Schedule interview", [
-        ["starts", "Interview time (Dhaka)", "datetime-local", TickyRoomTime.localInput(Date.now() + 3600000)],
-        ["location", "Interview location"],
+      if (operator && ["shortlisted", "interview"].includes(record.stage)) controls.push(command("application-interview",
+        record.stage === "interview" ? "Reschedule interview" : "Schedule interview", [
+        ["starts", "Interview time (Dhaka)", "datetime-local", TickyRoomTime.localInput(Math.max(Date.parse(record.interviewAt) || 0, Date.now() + 3600000))],
+        ["location", "Interview location", "text", record.interviewLocation || ""],
       ]));
       if (operator && record.canEvaluate) controls.push(command("application-evaluate", "Record evaluation", [
         ["recommendation", "Recommendation", [["advance", "Advance"], ["hold", "Hold"], ["decline", "Decline"]]],
@@ -249,7 +297,8 @@ const TickyHiring = (() => {
       if (operator && record.stage === "offer-review" && record.offer?.status === "approved" && !record.offer.expired) {
         controls.push(command("application-offer-publish", "Release offer"));
       }
-      const interview = record.interviewAt ? el("p", "Interview · " + dateLabel(record.interviewAt) + " · " + record.interviewLocation) : null;
+      const interview = record.interviewAt ? el("div", el("p", "Interview · " + dateLabel(record.interviewAt) + " · " + record.interviewLocation),
+        record.stage === "interview" ? el("p", interviewReply(record.interviewResponse)) : null) : null;
       const offer = record.offer ? box("room-card", el("h3", "Offer version " + record.offer.version),
         el("p", "Start " + record.offer.startOn + " · Reply by " + dateLabel(record.offer.replyBy) + " · " + (record.offer.expired ? "Expired" : record.offer.status)),
         box("notice-copy", record.offer.terms)) : null;
@@ -263,7 +312,8 @@ const TickyHiring = (() => {
           : el("p", "Sample assignment. Use Try sample exam in the candidate portal."),
         btn("Hide exam code", () => { state.examCode = undefined; state.demoExam = false; load(); })) : null;
       output.replaceChildren(el("article", box("line", el("h2", record.applicant),
-        btn("Back to applications", () => move("applications", { jobId: record.jobId }))),
+        state.fromAgenda ? btn("Back to interview agenda", () => move("interviews")) :
+          btn("Back to applications", () => move("applications", { jobId: record.jobId }))),
       el("p", [record.title, applicantStages[record.stage], dateLabel(record.submittedAt)].join(" · ")),
       record.email ? el("p", record.email) : null, interview, box("actions", controls), el("h3", "Application statement"),
       box("notice-copy", record.statement || "No statement supplied."), offer, exams, code, handoffStatus,
@@ -275,7 +325,12 @@ const TickyHiring = (() => {
       const screen = state.page || "jobs";
       output.replaceChildren(el("p", "Loading hiring records…"));
       try {
-        if (screen === "applications") {
+        if (screen === "interviews") {
+          state.interviewDates ||= { from: TickyRoomTime.localInput(Date.now()).slice(0, 10),
+            through: TickyRoomTime.localInput(Date.now() + 6 * 86400000).slice(0, 10) };
+          const data = await read("hiring-interviews", { ...state.interviewDates, cursor });
+          if (output.isConnected && batch === generation) interviews(data, cursor);
+        } else if (screen === "applications") {
           const data = await read("hiring-applications", { jobId: state.jobId, stage: state.stage, cursor });
           if (output.isConnected && batch === generation) applications(data, cursor);
         } else if (screen === "applicant") {

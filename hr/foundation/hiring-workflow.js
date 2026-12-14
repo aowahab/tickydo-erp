@@ -9,13 +9,13 @@ const { parseLocal, dayWindow } = require("../../public/tickyone/room-time");
 const hiring = require("./hiring");
 const handoffs = require("./hiring-handoffs");
 
-const publicActions = new Set(["careers-offer-answer", "careers-withdraw"]);
+const publicActions = new Set(["careers-offer-answer", "careers-withdraw", "careers-interview-answer"]);
 const reviewActions = ["application-offer-approve", "application-offer-return"];
 const terminal = ["accepted", "declined", "rejected", "withdrawn"];
 const nowText = () => new Date().toISOString();
 
 function readApplication(tx, scope, kind) {
-  return tx.get(`SELECT id,job_id,stage,last_event,interview_at,interview_location,recommendation
+  return tx.get(`SELECT id,job_id,stage,last_event,interview_at,interview_location,interview_response,interview_version,recommendation
     FROM tickyone_hiring_application WHERE tenant_id=? AND entity_id=? AND id=?` + (kind === "pg" ? " FOR UPDATE" : ""), scope);
 }
 
@@ -105,8 +105,11 @@ async function change(tx, kind, claims, actor, entity, action, values) {
     if (!starts || starts <= Date.parse(at)) throw new AppError(400, "Choose a future interview time in Dhaka.");
     const location = safeLabel(values.location);
     const interview = new Date(starts).toISOString();
-    await tx.run("UPDATE tickyone_hiring_application SET interview_at=?,interview_location=? WHERE tenant_id=? AND entity_id=? AND id=?",
-      [interview, location, ...scope]);
+    if (record.stage === "interview" && interview === record.interview_at && location === record.interview_location) {
+      throw new AppError(409, "Choose a different time or location for this interview.");
+    }
+    await tx.run(`UPDATE tickyone_hiring_application SET interview_at=?,interview_location=?,interview_response=NULL,interview_version=interview_version+1
+      WHERE tenant_id=? AND entity_id=? AND id=?`, [interview, location, ...scope]);
     stage = "interview";
     note = values.starts.replace("T", " ") + " Dhaka · " + location;
   } else if (action === "application-evaluate") {
@@ -145,7 +148,8 @@ async function detail(tx, claims, workspaces, values) {
   const exams = entity.modules.includes("exams") ? await handoffs.exams(tx, scope) : [];
   const onboarding = entity.modules.includes("people") && claims.role === "hr" ? await handoffs.onboardingRecord(tx, scope) : null;
   return {
-    ...data, interviewAt: record.interview_at, interviewLocation: record.interview_location, recommendation: record.recommendation,
+    ...data, interviewAt: record.interview_at, interviewLocation: record.interview_location, interviewResponse: record.interview_response,
+    recommendation: record.recommendation,
     offer: offer ? { ...displayOffer, expired } : null,
     canReviewOffer: claims.role === "reviewer" && record.stage === "offer-review" && offer?.status === "pending" && proposedBy !== claims.subjectId,
     canEvaluate: claims.role === "hr" && ["interview", "interviewed"].includes(record.stage) && record.interview_at && record.interview_at <= ready,
@@ -171,6 +175,17 @@ async function publicChange(tx, kind, action, values, authorization) {
   if (!record) throw new AppError(403, "Tracking access denied.");
   const choice = values?.choice;
   const at = nowText();
+  if (action === "careers-interview-answer") {
+    if (!["confirmed", "reschedule"].includes(choice)) throw new AppError(400, "Choose an interview response.");
+    if (record.stage !== "interview" || record.interview_at <= at || values.version !== record.interview_version) {
+      throw new AppError(409, "Refresh and choose the current upcoming interview.");
+    }
+    if (record.interview_response === choice) return { choice };
+    await tx.run(`UPDATE tickyone_hiring_application SET interview_response=? WHERE tenant_id=? AND entity_id=? AND id=?`,
+      [choice, ...scope]);
+    await updateStage(tx, scope, record, "interview", action, choice, null, at);
+    return { choice };
+  }
   const stage = action === "careers-withdraw" ? "withdrawn" : choice === "accept" ? "accepted" : choice === "decline" ? "declined" : null;
   if (!stage) throw new AppError(400, "Choose an offer response.");
   if (record.stage === stage) return { stage };
