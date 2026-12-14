@@ -65,13 +65,14 @@ test("upgrading an existing P1 SQLite database preserves its records, access, an
     assert.ok(migrations.slice(0, baseline.length).every(({ applied_at }) => applied_at === "2026-01-01T00:00:00.000Z"));
     assert.ok(migrations.some(({ id }) => id === "018-notice-assistant"));
     assert.ok(migrations.some(({ id }) => id === "019-workplace-lunch"));
+    assert.ok(migrations.some(({ id }) => id === "020-workplace-seats"));
     const queue = await db.get("SELECT kind,status,notice_id FROM tickyone_notification_outbox WHERE tenant_id='older'");
     assert.deepEqual({ ...queue }, { kind: "decision", status: "queued", notice_id: "pay:sample:Released" });
     const response = await handle({ method: "POST", headers: { authorization, "content-type": "application/json" }, body: {} });
     assert.equal(response.status, 200);
     assert.deepEqual(response.body.revision, { company: 7 });
     assert.deepEqual(response.body.data.staff.map(({ name, salary }) => [name, salary]), [["Original Fictional Staff", 10000]]);
-    assert.equal(response.body.workspace.apps.some(({ id }) => ["notices", "rooms", "links", "directory"].includes(id)), false);
+    assert.equal(response.body.workspace.apps.some(({ id }) => ["notices", "rooms", "links", "directory", "lunch", "seats"].includes(id)), false);
   } finally {
     await db?.close();
     await fs.rm(directory, { recursive: true, force: true });

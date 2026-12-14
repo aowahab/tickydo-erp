@@ -59,7 +59,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
     ["001-organization", "002-workspace", "003-module-admin", "004-notifications", "005-company-branding", "006-approval-routing",
       "007-final-approval", "008-approval-deadlines", "009-approval-escalation", "010-escalation-delivery",
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
-      "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch"]);
+      "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch", "020-workplace-seats"]);
   assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
   const initial = await request("a");
@@ -1213,4 +1213,95 @@ test("native lunch separates no from unanswered and enforces the Dhaka cutoff an
   t.mock.timers.setTime(Date.parse("2026-12-16T01:00:00.000Z"));
   assert.equal((await action("e", no.body.revision, "lunch-respond", values)).status, 409);
   assert.deepEqual((await list("a")).body.companies[0].totals, { yes: 0, no: 0, unanswered: 2 });
+});
+
+test("seat booking scopes desks, enforces one per day, and releases cancelled desks", async () => {
+  const tenant = "seat-alpha";
+  const company = "Shared Company";
+  const day = "2099-05-10";
+  const tomorrow = "2099-05-11";
+  const deskModules = ["people", "seats", "audit"];
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules: deskModules }, alpha.entities[1]] };
+  const db = await database();
+  process.env.HR_TENANT_ACCESS = JSON.stringify({
+    [digest(key("a"))]: claims(tenant, "operator", "hr"),
+    [digest(key("b"))]: claims("seat-beta", "operator", "hr"),
+    [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("e"))]: claims(tenant, "self", "employee"),
+    [digest(key("f"))]: claims(tenant, "second", "employee"),
+  });
+  await provision(db, { tenants: [group, { ...beta, id: "seat-beta", entities: [{ ...beta.entities[0], modules: deskModules }] }] });
+
+  const list = (account, date = day, entityId = "shared") => request(account, { action: "list-seats", values: { day: date, entityId } });
+  assert.equal((await list("a", day, "retail")).status, 403);
+  assert.equal((await list("a", "2099-02-30")).status, 400);
+  let revision = (await request("a")).body.revision;
+  const addDesk = (name, siteId = "hq") => action("a", revision, "seat-create", { company, name, siteId });
+  assert.equal((await addDesk("A-01", "missing-site")).status, 404);
+  for (const name of ["A-01", "A-02"]) {
+    const created = await addDesk(name);
+    assert.equal(created.status, 200);
+    revision = created.body.revision;
+  }
+  assert.equal((await addDesk("A-01")).status, 409);
+  const [first, second] = (await list("a")).body.companies[0].desks;
+  assert.deepEqual([first.name, first.site, first.booked], ["A-01", "Head Office", false]);
+  assert.deepEqual((await list("b")).body.companies[0].desks, []);
+
+  const employees = [];
+  for (const [account, subjectId] of [["e", "self"], ["f", "second"]]) {
+    const hired = await action("a", revision, "staff", { ...employee(company, subjectId), code: "SEAT-" + account });
+    assert.equal(hired.status, 200);
+    const person = hired.body.data.staff.find(({ name }) => name === subjectId);
+    employees.push(person.id);
+    await provision(db, { tenants: [{ ...group, entities: [], subjects: [
+      subject(subjectId, "Sample desk user " + account, [{ role: "employee", entityId: "shared", employeeId: person.id }]),
+    ] }] });
+    assert.equal((await action(account, hired.body.revision, "seat-book", { company, seatId: first.id, day })).status, 403);
+    const activated = await action("a", hired.body.revision, "activate", { company, id: person.id, documents: "Fictional" });
+    assert.equal(activated.status, 200);
+    revision = activated.body.revision;
+  }
+
+  const book = (account, seatId = first.id, date = day) => action(account, revision, "seat-book", { company, seatId, day: date });
+  assert.equal((await book("c")).status, 403);
+  assert.equal((await book("a")).status, 403);
+  assert.equal((await book("e", first.id, "2020-01-01")).status, 400);
+  assert.equal((await action("e", revision, "seat-book", { company, seatId: first.id, day, employeeId: employees[1] })).status, 403);
+  assert.equal((await action("e", revision, "seat-create", { company, name: "A-03", siteId: "hq" })).status, 403);
+
+  const competing = await Promise.all([book("e"), book("f")]);
+  assert.deepEqual(competing.map(({ status }) => status).sort(), [200, 409]);
+  const [winner, other] = competing[0].status === 200 ? ["e", "f"] : ["f", "e"];
+  revision = competing.find(({ status }) => status === 200).body.revision;
+  const [mine] = (await list(winner)).body.companies[0].desks;
+  assert.equal(mine.mine, true);
+  assert.ok(mine.bookingId);
+  for (const account of [other, "c"]) {
+    const [visible] = (await list(account)).body.companies[0].desks;
+    assert.deepEqual(visible, { ...first, booked: true });
+  }
+  assert.equal((await book(other)).status, 409);
+  assert.equal((await book(winner, second.id)).status, 409);
+  const separateDay = await book(winner, second.id, tomorrow);
+  assert.equal(separateDay.status, 200);
+  revision = separateDay.body.revision;
+
+  const cancel = (account, id) => action(account, revision, "seat-cancel", { company, id });
+  assert.equal((await cancel(other, mine.bookingId)).status, 403);
+  const betaRevision = (await request("b")).body.revision;
+  assert.equal((await action("b", betaRevision, "seat-cancel", { company, id: mine.bookingId })).status, 404);
+  const released = await cancel(winner, mine.bookingId);
+  assert.equal(released.status, 200);
+  revision = released.body.revision;
+  assert.equal((await cancel(winner, mine.bookingId)).status, 409);
+  const replacement = await book(other);
+  assert.equal(replacement.status, 200);
+  revision = replacement.body.revision;
+  const [replacementDesk] = (await list("a")).body.companies[0].desks;
+  assert.equal((await cancel("a", replacementDesk.bookingId)).status, 200);
+  assert.equal((await list("a")).body.companies[0].desks[0].booked, false);
+  const { data } = (await request("a")).body;
+  assert.equal(data.events.filter(({ action }) => action === "seat-book").length, 3);
+  assert.equal(data.events.filter(({ action }) => action === "seat-cancel").length, 2);
 });

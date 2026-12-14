@@ -143,6 +143,10 @@ const demoNotices = [{
 }];
 const demoRooms = [{ id: "sample-room", company: "Delta Foods", site: "Gazipur", name: "Training room", capacity: 12 }];
 const demoRoomBookings = [];
+const demoDesks = ["A-01", "A-02", "A-03"].map((name) => ({
+  id: "sample-desk-" + name, name, company: "Delta Foods", site: "Gazipur",
+}));
+const demoSeatBookings = [{ id: "sample-seat-booking", seatId: demoDesks[1].id, company: "Delta Foods", day: today, mine: false }];
 const demoLunchCutoffs = new Map();
 const demoLunchChoices = new Map();
 const demoConnectedApps = [{
@@ -150,6 +154,7 @@ const demoConnectedApps = [{
   audience: "all", url: "https://www.microsoft365.com/", retiredAt: null,
 }];
 let roomDay = today;
+let seatDay = today;
 const companyRoleNames = { "module-admin": "Module administrator", hr: "HR operator", reviewer: "Reviewer", employee: "Employee self-service" };
 let accessQuery = "";
 let issuedPreview = null;
@@ -1207,6 +1212,87 @@ function meetingRooms(tools) {
   load();
 }
 
+function seatBoard(tools) {
+  const results = el("div");
+  view.append(results);
+  const date = el("input");
+  date.type = "date";
+  date.value = seatDay;
+  date.onchange = () => {
+    if (!TickyRoomTime.dayWindow(date.value)) return;
+    seatDay = date.value;
+    render();
+  };
+  tools.append(el("label", "Booking date (Dhaka)", date));
+
+  function sandboxBoard(name) {
+    const bookings = demoSeatBookings.filter((booking) => booking.company === name && booking.day === seatDay);
+    const hasBooking = bookings.some(({ mine }) => mine);
+    const desks = demoDesks.filter((desk) => desk.company === name).map((desk) => {
+      const booking = bookings.find(({ seatId }) => seatId === desk.id);
+      return {
+        ...desk, booked: Boolean(booking), mine: Boolean(booking?.mine),
+        bookingId: booking?.mine && seatDay >= today ? booking.id : undefined,
+      };
+    });
+    return { company: name, desks, hasBooking, canBook: seatDay >= today && !hasBooking };
+  }
+
+  async function change(action, values) {
+    if (token) return save(action, values);
+    if (action === "seat-create") {
+      const name = values.name.trim().normalize("NFC");
+      const site = sandboxSites(values.company).find(({ id }) => id === values.siteId);
+      if (!site || !name || name.length > 120) throw Error("Enter a desk name of up to 120 characters and select its site.");
+      if (demoDesks.some((desk) => desk.company === values.company && desk.site === site.name && desk.name === name)) {
+        throw Error("A desk with that name already exists at this site.");
+      }
+      demoDesks.push({ id: crypto.randomUUID(), name, company: values.company, site: site.name });
+    } else if (action === "seat-book") {
+      const { desks, canBook } = sandboxBoard(values.company);
+      if (!canBook || !desks.some(({ id, booked }) => id === values.seatId && !booked)) {
+        throw Error("This desk is taken or you already have a desk for this date.");
+      }
+      demoSeatBookings.push({ ...values, id: crypto.randomUUID(), mine: true });
+    } else {
+      const index = demoSeatBookings.findIndex(({ id, mine }) => id === values.id && mine);
+      if (index < 0) throw Error("Booking unavailable.");
+      demoSeatBookings.splice(index, 1);
+    }
+  }
+
+  function companyBoard({ id, company: name, desks, canBook, hasBooking }) {
+    const sites = workspace ? user.entities.find((entity) => entity.id === id)?.sites || [] : sandboxSites(name);
+    const add = ["hr", "demo"].includes(user.role) && sites.length ? btn("Add desk", () => modal("Add desk", [
+      ["name", "Desk name"], ["siteId", "Site", sites.map((site) => [site.id, site.name])],
+    ], (values) => change("seat-create", { ...values, company: name }))) : null;
+    const summary = hasBooking ? "You have a desk for this date." : desks.filter(({ booked }) => !booked).length + " available";
+    return el("article", box("line", el("h2", name), add), desks.length ? el("p", summary) : null,
+      desks.length ? desks.map((desk) => {
+        const note = desk.site + " · " + seatDay;
+        const status = desk.mine ? "Your booking" : desk.booked ? "Booked" : "Available";
+        const cancel = desk.bookingId ? btn("Cancel booking", () => modal("Cancel " + desk.name, [],
+          () => change("seat-cancel", { company: name, id: desk.bookingId }), note)) : null;
+        const book = canBook && !desk.booked ? btn("Book desk", () => modal("Book " + desk.name, [],
+          () => change("seat-book", { company: name, seatId: desk.id, day: seatDay }), note)) : null;
+        return box("room-card", box("line", el("h3", desk.name), cancel || book), el("p", desk.site + " · " + status));
+      }) : el("p", "No desks have been added at this company."));
+  }
+
+  async function load() {
+    results.replaceChildren(el("p", "Loading desks…"));
+    try {
+      const entityId = workspace && company ? user.entities.find(({ name }) => name === company)?.id : undefined;
+      const schedule = token ? (await privateRequest(token, { action: "list-seats", values: { entityId, day: seatDay } })).companies
+        : companies().filter((name) => enabled("seats", name)).map(sandboxBoard);
+      if (results.isConnected) results.replaceChildren(...schedule.map(companyBoard));
+    } catch (error) {
+      if (results.isConnected) results.replaceChildren(el("p", error.message));
+    }
+  }
+  load();
+}
+
 function connectedAppsBoard() {
   const manage = ["demo", "module-admin"].includes(user.role);
   const results = el("div");
@@ -1398,7 +1484,7 @@ function render() {
   if (!admin) (navigation.WORKSPACE || navigation.PERSONAL).push("Search");
   if (demoSettings) navigation.WORKSPACE.push("Approval routing", "Delivery monitor", "Organization", "People & access");
   if (demoSettings) {
-    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory", "lunch"].includes(id))) {
+    for (const app of apps.filter(({ id }) => ["notices", "rooms", "links", "directory", "lunch", "seats"].includes(id))) {
       if (!Object.values(navigation).flat().includes(app.pages[0])) navigation.WORKSPACE.push(app.pages[0]);
     }
   }
@@ -1502,6 +1588,8 @@ function render() {
     workplaceDirectory();
   } else if (page === "Lunch") {
     lunchBoard();
+  } else if (page === "Seat booking") {
+    seatBoard(tools);
   } else if (page === "Approval routing") {
     if (demoSettings) {
       const result = el("output");

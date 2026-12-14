@@ -21,6 +21,7 @@ const connectedApps = require("./connected-apps");
 const noticeAssistant = require("./notice-assistant");
 const directory = require("./directory");
 const lunch = require("./lunch");
+const seats = require("./seats");
 
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
@@ -311,6 +312,10 @@ async function write(tx, claims, context, body) {
     await lunch.respond(tx, claims, context.actor.name, entity, body.values);
     return;
   }
+  if (workspaceApps.moduleFor(body.action) === "seats") {
+    await seats.change(tx, claims, context.actor.name, entity, body.action, body.values);
+    return;
+  }
   if (workspaceApps.moduleFor(body.action) === "rooms") {
     await meetingRooms.change(tx, claims, context.actor.name, entity, body.action, body.values);
     return;
@@ -378,6 +383,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "ask-notices") return noticeAssistant.prepare(tx, claims, context.workspaces, body.values);
       if (body.action === "list-directory") return directory.list(claims, context.workspaces, body.values);
       if (body.action === "list-lunch") return lunch.list(tx, claims, context.workspaces, body.values);
+      if (body.action === "list-seats") return seats.list(tx, claims, context.workspaces, body.values);
       if (claims.role === "module-admin") return manageSettings(tx, claims, context, body);
       if (body.action) await write(tx, claims, context, body);
       return read(tx, claims, context);

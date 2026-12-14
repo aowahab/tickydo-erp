@@ -2,19 +2,19 @@
 
 This review records the synthetic implementation evidence for P1, independent P2 work, and the first P3 notice-assistant slice. [The master blueprint](../AGENTS.md) still defines the scope and phase ordering. Phase acceptance remains with the product owner.
 
-Build new product functionality directly in the TickyOne codebase. Scheduled lunch and seat features will be native TickyOne implementations with their own fixtures and tests. Existing standalone projects and their data are outside scope.
+Build new product functionality directly in the TickyOne codebase. Lunch and seat booking are native TickyOne implementations with their own fixtures and tests. Existing standalone projects and their data are outside scope.
 
 | Area | Available in the local pilot | Remaining review |
 | --- | --- | --- |
 | P1 organization and access | Company and site setup, tenant administration, employee bindings and company roles, scoped expiring credentials, company module settings and branding | Platform onboarding, corporate SSO/MFA, privileged support controls |
 | P1 approvals and operations | One- and two-stage approval, deadlines, in-app escalation, scoped simulated delivery queue, local recurring worker, company queue monitor, paged audit history and CSV | Hosted scheduling, live Email/SMS providers, full policy controls, production observability |
 | P1 recovery | SQLite backup, integrity checks, non-overwriting restore, and upgrade rehearsal from the earlier escalation schema | PostgreSQL parity and hosted recovery, retention, approved recovery targets |
-| Independent P2 workplace functions | Scoped search, privacy-preserving company directory, notices, meeting rooms, daily lunch responses, company-specific linked services | Lunch history and CSV, native TickyOne seat booking, SSO and data connectors. |
+| Independent P2 workplace functions | Scoped search, privacy-preserving company directory, notices, meeting rooms, daily lunch responses, desk booking, company-specific linked services | Lunch history and CSV, desk lifecycle and reporting, SSO and data connectors. |
 | Initial P3 assistant | Notice excerpts with source titles in the sandbox. Optional OpenAI-backed answer with per-notice authorization, tenant guard and daily request limit | Live provider approval, retention review and broader answer evaluation |
 
 ## Review the demo
 
-Use a fresh passwordless TickyOne sandbox, choose **Delta Foods**, and open **Apps**. **Notices** contains a sample safety briefing. **Ask notices** finds an excerpt and identifies its source. **Meeting rooms** contains a sample training room. **Directory** exposes the fictional company's active staff. Organization and user-administration demos use isolated fictional changes.
+Use a fresh passwordless TickyOne sandbox, choose **Delta Foods**, and open **Apps**. **Notices** contains a sample safety briefing. **Ask notices** finds an excerpt and identifies its source. **Meeting rooms** contains a sample training room. **Seat booking** has three sample desks and lets you reserve or cancel a desk. **Directory** exposes the fictional company's active staff. Organization and user-administration demos use isolated fictional changes.
 
 ## Verified boundaries
 
