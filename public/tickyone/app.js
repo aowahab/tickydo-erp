@@ -256,7 +256,7 @@ function sampleWorkplaceInbox() {
     id: "meal:" + id, company, day, module: "lunch", destination: "Lunch", record: id,
     title: "Meal claim needs review", status: "Pending", actions: [],
   }));
-  return [...ticketItems, ...mealItems];
+  return [...ticketItems, ...mealItems, ...TickyKnowledge.inbox()];
 }
 
 function openWorkplaceNotice(item) {
@@ -266,6 +266,7 @@ function openWorkplaceNotice(item) {
   if (item.destination === "Lunch") lunchClaimFilters = { entityId, from: item.day, through: item.day };
   if (item.destination === "Assets") assetFilters = { entityId, tag: item.tag };
   if (item.destination === "Transport") tripFilters = { entityId, day: item.day };
+  if (item.destination === "Policy Library") TickyKnowledge.open(entityId, item.record, item.version);
   go(item.destination);
 }
 function canReview(module, record) {
@@ -2800,7 +2801,7 @@ function render() {
       const deliveries = item.deliveries || (demoSettings ? demoDeliveries.get(item.id)?.deliveries : null);
       const controls = item.actions.length
         ? item.actions.map(([key, label]) => action(label, key, record))
-        : [btn("Mark read", async (event) => {
+        : item.requiresAcknowledgement ? [] : [btn("Mark read", async (event) => {
           event.currentTarget.disabled = true;
           const button = event.currentTarget;
           try {

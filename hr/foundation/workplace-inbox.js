@@ -88,6 +88,19 @@ async function transport(tx, claims, entity) {
   return rows.map((row) => notice(row, "transport", "Transport", "Shuttle trip cancelled", "Cancelled"));
 }
 
+async function policies(tx, claims, entity) {
+  const rows = await tx.all(`SELECT d.id,v.title,v.version,v.decided_at AS at FROM tickyone_policy_document d
+    JOIN tickyone_policy_version v ON v.tenant_id=d.tenant_id AND v.entity_id=d.entity_id AND v.document_id=d.id AND v.status='published'
+    WHERE d.tenant_id=? AND d.entity_id=? AND d.audience='members' AND d.archived_at IS NULL AND v.acknowledgement_required=1
+      AND NOT EXISTS (SELECT 1 FROM tickyone_policy_acknowledgement r
+        WHERE r.tenant_id=d.tenant_id AND r.entity_id=d.entity_id AND r.document_id=d.id AND r.version=v.version AND r.subject_id=?)
+    ORDER BY v.decided_at DESC,d.id LIMIT ?`, [claims.tenantId, entity.id, claims.subjectId, limit]);
+  return rows.map((row) => ({
+    ...notice({ ...row, notice_id: "policy:" + row.id + ":" + row.version }, "knowledge", "Policy Library", row.title, "Acknowledgement required"),
+    version: row.version, requiresAcknowledgement: true,
+  }));
+}
+
 async function inboxItems(tx, claims, entity, now) {
   if (!["hr", "employee"].includes(claims.role)) return [];
   const items = [];
@@ -98,6 +111,7 @@ async function inboxItems(tx, claims, entity, now) {
   if (entity.modules.includes("lunch")) items.push(...await lunch(tx, claims, entity));
   if (entity.modules.includes("assets")) items.push(...await assets(tx, claims, entity));
   if (entity.modules.includes("transport") && claims.role === "employee") items.push(...await transport(tx, claims, entity));
+  if (entity.modules.includes("knowledge") && claims.role === "employee") items.push(...await policies(tx, claims, entity));
   return items.sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
 }
 

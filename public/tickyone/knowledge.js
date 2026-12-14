@@ -5,7 +5,7 @@ const TickyKnowledge = (() => {
   const statuses = { pending: "Awaiting review", published: "Published", superseded: "Superseded", declined: "Declined" };
   const sample = [
     { id: "sample-travel-policy", company: "Delta Foods", category: "Travel", audience: "members", versions: [
-      { version: 1, title: "Local travel reimbursement", status: "published",
+      { version: 1, title: "Local travel reimbursement", status: "published", acknowledgementRequired: true,
         body: "Local travel for an approved business purpose is reimbursed against receipts. Send the trip date, purpose, and supporting receipts to your company finance team within seven working days." },
     ] },
     { id: "sample-bengali-policy", company: "Delta Foods", category: "Workplace", audience: "members", versions: [
@@ -20,6 +20,10 @@ const TickyKnowledge = (() => {
   const searchRows = (company) => sample.filter(({ company: name, archivedAt }) => name === company && !archivedAt)
     .flatMap((doc) => doc.versions.filter(({ status }) => status === "published")
       .map((version) => ({ ...version, id: doc.id, category: doc.category, company, entityId: company })));
+  const inbox = () => sample.filter(({ archivedAt, audience }) => !archivedAt && audience === "members")
+    .flatMap((doc) => doc.versions.filter((version) => version.status === "published" && version.acknowledgementRequired && !version.acknowledgedAt)
+      .map(({ version, title }) => ({ id: "policy:" + doc.id + ":" + version, module: "knowledge", company: doc.company, version,
+        title, record: doc.id, status: "Acknowledgement required", destination: "Policy Library", actions: [], requiresAcknowledgement: true })));
 
   function show({ view, el, box, btn, select, modal, role, entities, request, save }) {
     const operator = role !== "employee";
@@ -63,7 +67,14 @@ const TickyKnowledge = (() => {
       const document = documents.find(({ id }) => id === values.id);
       const content = document?.versions.find(({ version }) => version === values.version) || document?.versions.at(-1);
       if (!content) throw Error("Policy version unavailable.");
-      return { document, content, history: [...document.versions].reverse(), canDecide: !document.archivedAt && content.status === "pending", next: null };
+      if (action === "policy-acknowledge") {
+        if (content.status !== "published" || !content.acknowledgementRequired || document.archivedAt) throw Error("Acknowledgement is unavailable.");
+        content.acknowledgedAt ||= new Date().toISOString();
+        return { acknowledgedAt: content.acknowledgedAt };
+      }
+      return { document, content, history: [...document.versions].reverse(), acknowledgedAt: content.acknowledgedAt,
+        acknowledgementRequired: content.acknowledgementRequired && content.status === "published" && !document.archivedAt,
+        canDecide: !document.archivedAt && content.status === "pending", next: null };
     }
 
     function read(action, values = {}) {
@@ -93,7 +104,8 @@ const TickyKnowledge = (() => {
         const version = document.versions.find(({ version }) => version === values.version);
         if (action === "policy-publish") {
           for (const entry of document.versions) if (entry.status === "published") entry.status = "superseded";
-          Object.assign(version, { status: "published", providerAllowed: values.providerAllowed });
+          Object.assign(version, { status: "published", providerAllowed: values.providerAllowed,
+            acknowledgementRequired: values.acknowledgementRequired });
         } else {
           if (!values.note.trim()) throw Error("Enter a return note.");
           Object.assign(version, { status: "declined", reviewNote: values.note });
@@ -139,7 +151,7 @@ const TickyKnowledge = (() => {
         cursor || next ? box("actions", cursor ? btn("First policies", () => load()) : null, next ? btn("Next policies", () => load(next)) : null) : null));
     }
 
-    function renderDetail({ document, content, history, next, canDecide }, cursor) {
+    function renderDetail({ document, content, history, next, canDecide, acknowledgementRequired, acknowledgedAt, acknowledgements }, cursor) {
       const controls = [btn("Back to policies", () => move("list"))];
       if (hr && !document.archivedAt) {
         if (content.status !== "pending") controls.push(btn("Propose new version", () => editor(document, content)));
@@ -147,8 +159,11 @@ const TickyKnowledge = (() => {
       }
       if (canDecide) {
         controls.push(btn("Publish policy", () => modal("Publish policy",
-          document.audience === "members" ? [["providerAllowed", "Allow the configured AI provider to receive excerpts", "checkbox", false]] : [],
-          (values) => change("policy-publish", { id: document.id, version: content.version, providerAllowed: values.providerAllowed === "on" }), content.title)));
+          document.audience === "members" ? [
+            ["providerAllowed", "Allow the configured AI provider to receive excerpts", "checkbox", false],
+            ["acknowledgementRequired", "Require employee acknowledgement", "checkbox", false],
+          ] : [], (values) => change("policy-publish", { id: document.id, version: content.version,
+            providerAllowed: values.providerAllowed === "on", acknowledgementRequired: values.acknowledgementRequired === "on" }), content.title)));
         controls.push(btn("Return for changes", () => modal("Return for changes", [["note", "Review note", "textarea"]],
           (values) => change("policy-decline", { ...values, id: document.id, version: content.version }), content.title)));
       }
@@ -158,10 +173,18 @@ const TickyKnowledge = (() => {
           load(cursor);
         })))), cursor || next ? box("actions", cursor ? btn("Latest versions", () => load()) : null,
           next ? btn("Older versions", () => load(next)) : null) : null) : null;
+      const signoff = acknowledgementRequired ? el("section", el("h3", "Policy acknowledgement"),
+        acknowledgements ? el("p", acknowledgements.acknowledged + " of " + acknowledgements.eligible + " enabled employees acknowledged this version.") : null,
+        acknowledgedAt ? el("p", "You acknowledged this version.") : null,
+        !acknowledgedAt && (role === "employee" || role === "demo") ? btn("Acknowledge this version", () => modal("Acknowledge this version", [],
+          () => {
+            const fields = { id: document.id, version: content.version, entityId: company.id };
+            return save ? save("policy-acknowledge", fields) : read("policy-acknowledge", fields);
+          }, content.title + " · Version " + content.version)) : null) : null;
       results.replaceChildren(el("article", el("h2", content.title),
         el("p", [document.category, "Version " + content.version,
           operator ? statuses[content.status] : null, document.archivedAt ? "Archived" : null].filter(Boolean).join(" · ")),
-        box("actions", controls), box("notice-copy", content.body),
+        box("actions", controls), box("notice-copy", content.body), signoff,
         content.reviewNote ? el("p", "Review note · " + content.reviewNote) : null, versions));
     }
 
@@ -233,5 +256,5 @@ const TickyKnowledge = (() => {
     load();
   }
 
-  return { show, clear, open, searchRows };
+  return { show, clear, open, searchRows, inbox };
 })();

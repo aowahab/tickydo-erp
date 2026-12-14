@@ -103,7 +103,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
       "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
-      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations", "040-interview-responses", "041-policy-search"]);
+      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations", "040-interview-responses", "041-policy-search", "042-policy-acknowledgements"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -2168,13 +2168,31 @@ test("policy versions and cited answers enforce document audiences and provider 
   assert.equal((await reader("e", "policy-detail", { id: open })).status, 404);
   assert.equal((await reader("b", "policy-detail", { id: open })).status, 404);
   assert.equal((await reader("a", "policy-list", { entityId: "retail" })).status, 403);
-  const publish = (account, id, version = 1, providerAllowed = false) => change(account, "policy-publish", { id, version, providerAllowed });
+  const publish = (account, id, version = 1, providerAllowed = false, acknowledgementRequired = false) =>
+    change(account, "policy-publish", { id, version, providerAllowed, acknowledgementRequired });
+  const acknowledge = (account, id, version, connection) => request(account,
+    { action: "policy-acknowledge", values: { entityId: "shared", id, version } }, connection);
   assert.equal((await publish("d", open)).status, 403);
   assert.equal((await publish("a", open)).status, 403);
-  assert.equal((await publish("c", open, 1, true)).status, 200);
+  assert.equal((await acknowledge("e", open, 1)).status, 404);
+  assert.equal((await publish("c", open, 1, true, true)).status, 200);
+  const toAcknowledge = (await request("e")).body.workspace.inbox.find(({ record }) => record === open);
+  assert.deepEqual([toAcknowledge.version, toAcknowledge.requiresAcknowledgement], [1, true]);
+  assert.equal((await action("e", revision, "inbox-read", { id: toAcknowledge.id, company })).status, 404);
+  assert.deepEqual((await reader("a", "policy-detail", { id: open })).body.acknowledgements, { eligible: 1, acknowledged: 0 });
+  assert.equal((await acknowledge("a", open, 1)).status, 403);
+  const acknowledgements = await Promise.all([acknowledge("e", open, 1), acknowledge("e", open, 1, secondClient(db, t))]);
+  assert.deepEqual(acknowledgements.map(({ status }) => status), [200, 200]);
+  assert.deepEqual(acknowledgements[0].body, acknowledgements[1].body);
+  assert.equal(acknowledgements[0].body.workspace.inbox.some(({ record }) => record === open), false);
+  assert.deepEqual((await reader("a", "policy-detail", { id: open })).body.acknowledgements, { eligible: 1, acknowledged: 1 });
+  assert.equal((await reader("e", "policy-detail", { id: open })).body.acknowledgedAt, acknowledgements[0].body.acknowledgedAt);
+  assert.equal((await reader("c", "policy-detail", { id: open })).body.acknowledgedAt, undefined);
+  assert.equal((await acknowledge("e", restricted, 1)).status, 404);
   assert.equal((await publish("c", bengali)).status, 200);
   assert.equal((await publish("a", restricted)).status, 403);
   assert.equal((await publish("f", restricted, 1, true)).status, 403);
+  assert.equal((await publish("f", restricted, 1, false, true)).status, 403);
   assert.equal((await publish("f", restricted)).status, 200);
 
   const ask = (account, question) => reader(account, "policy-ask", { question });
@@ -2216,7 +2234,11 @@ test("policy versions and cited answers enforce document audiences and provider 
   assert.equal((await change("a", "policy-revise", { id: open, title: "Guest safety handbook", body: "Guest safety requires a new fictional check-in procedure." })).status, 200);
   assert.equal((await reader("e", "policy-detail", { id: open })).body.content.version, 1);
   assert.equal((await reader("e", "policy-detail", { id: open, version: 2 })).status, 404);
-  assert.equal((await publish("c", open, 2, true)).status, 200);
+  assert.equal((await publish("c", open, 2, true, true)).status, 200);
+  assert.equal((await acknowledge("e", open, 1)).status, 404);
+  assert.equal((await reader("e", "policy-detail", { id: open })).body.acknowledgedAt, undefined);
+  assert.equal((await request("e")).body.workspace.inbox.find(({ record }) => record === open).version, 2);
+  assert.deepEqual((await reader("a", "policy-detail", { id: open })).body.acknowledgements, { eligible: 1, acknowledged: 0 });
   assert.equal((await reader("e", "policy-detail", { id: open, version: 1 })).status, 404);
   assert.deepEqual((await reader("a", "policy-detail", { id: open })).body.history.map(({ status }) => status), ["published", "superseded"]);
   assert.equal((await ask("e", "guest safety")).body.sources[0].version, 2);
@@ -2253,6 +2275,8 @@ test("policy versions and cited answers enforce document audiences and provider 
   assert.equal((await reader("e", "policy-detail", { id: open })).status, 404);
   assert.deepEqual((await ask("e", "guest safety")).body.sources, []);
   assert.deepEqual(await search("e", "guest safety"), []);
+  assert.equal((await acknowledge("e", open, 2)).status, 404);
+  assert.equal((await db.get("SELECT COUNT(*) AS count FROM tickyone_policy_acknowledgement WHERE tenant_id=?", [tenant])).count, 1);
   assert.equal((await prepare(true)).provider, undefined);
 });
 

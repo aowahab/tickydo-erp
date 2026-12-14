@@ -326,7 +326,7 @@ async function write(tx, kind, claims, context, body) {
   if (body.action === "inbox-read") {
     if (typeof body.values.id !== "string" || body.values.id.length > 240) throw new AppError(404, "Inbox notice unavailable.");
     const items = await inboxItems(tx, claims, context, entity, Date.now());
-    const item = items.find(({ id, actions }) => id === body.values.id && !actions.length);
+    const item = items.find(({ id, actions, requiresAcknowledgement }) => id === body.values.id && !actions.length && !requiresAcknowledgement);
     if (!item) throw new AppError(404, "Inbox notice unavailable.");
     await tx.run(`INSERT INTO tickyone_inbox_read (tenant_id,entity_id,subject_id,item_id,read_at)
       VALUES (?,?,?,?,?) ON CONFLICT (tenant_id,entity_id,subject_id,item_id) DO NOTHING`,
@@ -496,6 +496,10 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       if (body.action === "exam-review") return examAttempts.reviewDetail(tx, db.kind, claims, context.workspaces, body.values);
       if (body.action === "policy-list") return knowledge.list(tx, claims, context.workspaces, body.values);
       if (body.action === "policy-detail") return knowledge.detail(tx, claims, context.workspaces, body.values);
+      if (body.action === "policy-acknowledge") {
+        const receipt = await knowledge.acknowledge(tx, db.kind, claims, context.actor.name, context.workspaces, body.values);
+        return { ...await read(tx, claims, context), ...receipt };
+      }
       if (body.action === "policy-ask") return knowledge.ask(tx, claims, context.workspaces, body.values);
       if (body.action === "hiring-list") return hiring.list(tx, claims, context.workspaces, body.values);
       if (body.action === "hiring-applications") return hiring.applicants(tx, claims, context.workspaces, body.values);

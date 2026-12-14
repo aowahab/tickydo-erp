@@ -20,7 +20,7 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 |A12 GRC|P5|In progress|E04|H, U|Verify audit evidence integrity, risk ownership and corrective action closure|
 |A13 Welfare|P6|Planned|A01, E04|—|Restrict medical records and verify claim approvals|
 |A14 Learning and exam|P3–5|In progress|A01, B07|H, U, [Exam Studio](../p3/exam-studio.md)|Verify rubric calibration, candidate workload and course completion|
-|A15 Knowledge|P3|In progress|E03–05|[Policy Library and cited answers](../p3/policy-library.md)|Verify attachments, connector permissions, retention and representative indexing|
+|A15 Knowledge|P3|In progress|E03–05|[Policy Library, cited answers and employee acknowledgement](../p3/policy-library.md)|Verify attachments, connector permissions, retention and representative indexing|
 |A16 Board|P5|Planned|A15, E04|—|Restrict board packs and record authorised resolutions|
 |A17 ESG|P6|Planned|E05|—|Reconcile emissions factors and compliance evidence|
 |A18 Innovation|P6|Planned|A07, A15|—|Track research approvals and product revisions through launch|

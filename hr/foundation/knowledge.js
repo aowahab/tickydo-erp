@@ -84,14 +84,53 @@ async function detail(tx, claims, workspaces, values) {
   [...scope, id, ...(before ? [before] : []), operator ? readVersions + 1 : 1]);
   const target = version || versions[0]?.version;
   const current = target && await tx.get(`SELECT version,title,body,status,proposed_by,review_note AS "reviewNote",provider_allowed AS "providerAllowed",
-      decided_at AS "decidedAt" FROM tickyone_policy_version WHERE tenant_id=? AND entity_id=? AND document_id=? AND version=?
+      decided_at AS "decidedAt",acknowledgement_required AS "acknowledgementRequired"
+    FROM tickyone_policy_version WHERE tenant_id=? AND entity_id=? AND document_id=? AND version=?
     ${operator ? "" : "AND status='published'"}`, [...scope, id, target]);
   if (!current) throw new AppError(404, "Policy version unavailable.");
-  const { proposed_by, reviewNote, providerAllowed, ...content } = current;
+  const { proposed_by, reviewNote, providerAllowed, acknowledgementRequired, ...content } = current;
+  const hasAcknowledgement = Boolean(acknowledgementRequired && !record.archivedAt && current.status === "published");
+  const receipt = !operator && hasAcknowledgement && await tx.get(`SELECT acknowledged_at AS "acknowledgedAt"
+    FROM tickyone_policy_acknowledgement WHERE tenant_id=? AND entity_id=? AND document_id=? AND version=? AND subject_id=?`,
+  [...scope, id, target, claims.subjectId]);
+  const acknowledgements = claims.role === "hr" && hasAcknowledgement ? await tx.get(`SELECT COUNT(*) AS eligible,COUNT(r.subject_id) AS acknowledged
+    FROM tickyone_grant g JOIN tickyone_subject s ON s.tenant_id=g.tenant_id AND s.id=g.subject_id AND s.enabled=1
+    LEFT JOIN tickyone_policy_acknowledgement r ON r.tenant_id=g.tenant_id AND r.entity_id=g.entity_id AND r.subject_id=g.subject_id
+      AND r.document_id=? AND r.version=?
+    WHERE g.tenant_id=? AND g.entity_id=? AND g.role='employee'`, [id, target, ...scope]) : null;
   const history = versions.slice(0, readVersions).map((row) => ({ ...row }));
   return { document: { ...record }, content: { ...content, ...(operator ? { reviewNote, providerAllowed: Boolean(providerAllowed) } : {}) },
     history, next: versions.length > readVersions ? history.at(-1).version : null,
+    ...(hasAcknowledgement ? { acknowledgementRequired: true } : {}),
+    ...(receipt ? { acknowledgedAt: receipt.acknowledgedAt } : {}),
+    ...(acknowledgements ? { acknowledgements: { ...acknowledgements } } : {}),
     canDecide: !record.archivedAt && canDecide(claims.role, record.audience) && current.status === "pending" && proposed_by !== claims.subjectId };
+}
+
+async function acknowledge(tx, kind, claims, actor, workspaces, values) {
+  if (claims.role !== "employee") throw new AppError(403, "Employee policy acknowledgement access required.");
+  const scope = scopeFor(claims, workspaces, values);
+  const { id, version } = values;
+  if (!validId(id) || !Number.isSafeInteger(version) || version < 1) throw new AppError(400, "Choose a published policy version.");
+  const policy = await tx.get(`SELECT d.id FROM tickyone_policy_document d JOIN tickyone_policy_version v
+    ON v.tenant_id=d.tenant_id AND v.entity_id=d.entity_id AND v.document_id=d.id
+    WHERE d.tenant_id=? AND d.entity_id=? AND d.id=? AND d.audience='members' AND d.archived_at IS NULL
+      AND v.version=? AND v.status='published' AND v.acknowledgement_required=1` + (kind === "pg" ? " FOR SHARE OF d,v" : ""),
+  [...scope, id, version]);
+  if (!policy) throw new AppError(404, "This policy version is unavailable for acknowledgement.");
+  const key = [...scope, id, version, claims.subjectId];
+  const at = new Date().toISOString();
+  const created = await tx.get(`INSERT INTO tickyone_policy_acknowledgement
+    (tenant_id,entity_id,document_id,version,subject_id,acknowledged_at) VALUES (?,?,?,?,?,?)
+    ON CONFLICT DO NOTHING RETURNING acknowledged_at`, [...key, at]);
+  if (!created) {
+    const existing = await tx.get(`SELECT acknowledged_at FROM tickyone_policy_acknowledgement
+      WHERE tenant_id=? AND entity_id=? AND document_id=? AND version=? AND subject_id=?`, key);
+    return { acknowledgedAt: existing.acknowledged_at };
+  }
+  await tx.run(`INSERT INTO tickyone_audit (tenant_id,entity_id,id,subject_id,actor,action,record_id,at)
+    VALUES (?,?,?,?,?,'policy-acknowledge',?,?)`, [...scope, randomUUID(), claims.subjectId, actor, id, at]);
+  return { acknowledgedAt: created.acknowledged_at };
 }
 
 async function ask(tx, claims, workspaces, values) {
@@ -174,13 +213,21 @@ async function change(tx, claims, actor, entity, action, values) {
       if (values.providerAllowed === true && (!publish || document.audience !== "members")) {
         throw new AppError(403, "Only company-wide published versions may allow provider excerpts.");
       }
+      if (values.acknowledgementRequired !== undefined && typeof values.acknowledgementRequired !== "boolean") {
+        throw new AppError(400, "Choose whether acknowledgement is required.");
+      }
+      if (values.acknowledgementRequired === true && (!publish || document.audience !== "members")) {
+        throw new AppError(403, "Only company-wide publications may require employee acknowledgement.");
+      }
       const note = publish && !values.note ? null : text(values.note, 600, "a review note");
       if (publish) await tx.run(`UPDATE tickyone_policy_version SET status='superseded'
         WHERE tenant_id=? AND entity_id=? AND document_id=? AND status='published'`, [...scope, id]);
-      await tx.run(`UPDATE tickyone_policy_version SET status=?,approved_by=?,decided_at=?,review_note=?,provider_allowed=?,search_title=?,search_body=?
+      await tx.run(`UPDATE tickyone_policy_version SET status=?,approved_by=?,decided_at=?,review_note=?,provider_allowed=?,search_title=?,search_body=?,
+        acknowledgement_required=?
         WHERE tenant_id=? AND entity_id=? AND document_id=? AND version=?`,
       [publish ? "published" : "declined", claims.subjectId, at, note, Number(values.providerAllowed === true),
-        publish ? normalize(pending.title) : "", publish ? normalize(pending.body) : "", ...scope, id, values.version]);
+        publish ? normalize(pending.title) : "", publish ? normalize(pending.body) : "", Number(values.acknowledgementRequired === true),
+        ...scope, id, values.version]);
     } else if (action === "policy-archive") {
       await tx.run("UPDATE tickyone_policy_document SET archived_at=? WHERE tenant_id=? AND entity_id=? AND id=?", [at, ...scope, id]);
     }
@@ -198,4 +245,4 @@ async function change(tx, claims, actor, entity, action, values) {
   entity.revision = revision;
 }
 
-module.exports = { list, detail, ask, change, searchPolicies };
+module.exports = { list, detail, ask, acknowledge, change, searchPolicies };
