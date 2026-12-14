@@ -1,7 +1,7 @@
 "use strict";
 
 const { AppError } = require("../../lib/errors");
-const { validId } = require("./policy");
+const { validId, safeLabel } = require("./policy");
 const { advanceCompanyRevision } = require("./store");
 const { localInput, dayRange } = require("../../public/tickyone/room-time");
 const { selected } = require("./modules");
@@ -23,6 +23,21 @@ async function setCutoff(tx, tenantId, entity, cutoff) {
   const revision = await advanceCompanyRevision(tx, tenantId, entity);
   await tx.run(`INSERT INTO tickyone_lunch_policy (tenant_id,entity_id,cutoff) VALUES (?,?,?)
     ON CONFLICT (tenant_id,entity_id) DO UPDATE SET cutoff=excluded.cutoff`, [tenantId, entity.id, cutoff]);
+  return revision;
+}
+
+async function overrideFor(tx, tenantId, entityId) {
+  const row = await tx.get("SELECT enabled FROM tickyone_lunch_override WHERE tenant_id=? AND entity_id=?", [tenantId, entityId]);
+  return Boolean(row?.enabled);
+}
+
+async function setOverride(tx, tenantId, entity, enabled) {
+  if (!entity.modules.includes("lunch")) throw new AppError(403, "Enable Lunch for this company first.");
+  if (typeof enabled !== "boolean") throw new AppError(400, "Choose whether to allow historical lunch corrections.");
+  if (enabled === await overrideFor(tx, tenantId, entity.id)) return null;
+  const revision = await advanceCompanyRevision(tx, tenantId, entity);
+  await tx.run(`INSERT INTO tickyone_lunch_override (tenant_id,entity_id,enabled) VALUES (?,?,?)
+    ON CONFLICT (tenant_id,entity_id) DO UPDATE SET enabled=excluded.enabled`, [tenantId, entity.id, Number(enabled)]);
   return revision;
 }
 
@@ -136,6 +151,39 @@ async function respond(tx, claims, actor, entity, values) {
   entity.revision = revision;
 }
 
+async function correct(tx, claims, actor, entity, values) {
+  const { tenantId, role, subjectId } = claims;
+  if (role !== "hr" || !await overrideFor(tx, tenantId, entity.id)) {
+    throw new AppError(403, "Historical lunch corrections are unavailable.");
+  }
+  const { day, employeeId, choice } = values;
+  if (!validId(employeeId) || !dayRange(day, day, 1) || !["yes", "no"].includes(choice)) {
+    throw new AppError(400, "Choose a submitted lunch response and a replacement choice.");
+  }
+  const reason = safeLabel(values.reason);
+  const revision = await advanceCompanyRevision(tx, tenantId, entity);
+  const now = Date.now();
+  const [today, time] = localInput(now).split("T");
+  if (day > today || (day === today && time < await cutoffFor(tx, tenantId, entity.id))) {
+    throw new AppError(409, "Wait until the lunch response window closes.");
+  }
+  const scope = [tenantId, entity.id];
+  const target = await tx.get("SELECT choice FROM tickyone_lunch_response WHERE tenant_id=? AND entity_id=? AND day=? AND employee_id=?",
+    [...scope, day, employeeId]);
+  if (!target) throw new AppError(404, "Submitted response unavailable.");
+  if (target.choice === choice) throw new AppError(409, "Choose a different response.");
+  const id = crypto.randomUUID();
+  const at = new Date(now).toISOString();
+  await tx.run(`INSERT INTO tickyone_lunch_correction
+    (tenant_id,entity_id,id,day,employee_id,subject_id,before_choice,after_choice,reason,corrected_at,revision)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`, [...scope, id, day, employeeId, subjectId, target.choice, choice, reason, at, revision]);
+  await tx.run("UPDATE tickyone_lunch_response SET choice=?,updated_at=? WHERE tenant_id=? AND entity_id=? AND day=? AND employee_id=?",
+    [choice, at, ...scope, day, employeeId]);
+  await tx.run(`INSERT INTO tickyone_audit (tenant_id,entity_id,id,subject_id,actor,action,record_id,at)
+    VALUES (?,?,?,?,?,'lunch-correct',?,?)`, [...scope, crypto.randomUUID(), subjectId, actor, id, at]);
+  entity.revision = revision;
+}
+
 async function history(tx, claims, workspaces, values) {
   if (claims.role !== "hr") throw new AppError(403, "Only company HR can view lunch history.");
   if (!values || typeof values !== "object" || Array.isArray(values) || !validId(values.entityId)) {
@@ -143,33 +191,42 @@ async function history(tx, claims, workspaces, values) {
   }
   const entity = workspaces.find(({ id, modules }) => id === values.entityId && modules.includes("lunch"));
   if (!entity) throw new AppError(403, "Lunch is unavailable for this selection.");
-  const { from, through } = values;
-  const today = localInput(Date.now()).slice(0, 10);
+  const { from, through, employeeCode } = values;
+  const [today, time] = localInput(Date.now()).split("T");
   if (!dayRange(from, through, 31) || through > today) {
     throw new AppError(400, "Choose up to 31 days ending today or earlier (Dhaka).");
   }
+  const staff = new Map(JSON.parse(entity.content).staff.filter(({ company }) => company === entity.id).map((person) => [person.id, person]));
+  const code = employeeCode !== undefined ? safeLabel(employeeCode).toUpperCase() : null;
+  const selected = code ? [...staff.values()].find(({ code: staffCode }) => staffCode === code)?.id ?? null : null;
   const bounds = [claims.tenantId, entity.id, from, through];
-  const entries = await tx.all(`SELECT 0 AS entry_type,day,NULL AS employee_id,NULL AS choice,NULL AS employee_snapshot,captured_at
+  const reportBounds = code ? [...bounds, selected] : bounds;
+  const entries = await tx.all(`SELECT 0 AS entry_type,day,NULL AS employee_id,NULL AS choice,NULL AS employee_snapshot,captured_at,NULL AS correction
     FROM tickyone_lunch_roster WHERE tenant_id=? AND entity_id=? AND day>=? AND day<=?
     UNION ALL
-    SELECT 1,day,employee_id,choice,employee_snapshot,NULL FROM tickyone_lunch_response
-    WHERE tenant_id=? AND entity_id=? AND day>=? AND day<=?
+    SELECT 1,r.day,r.employee_id,r.choice,r.employee_snapshot,NULL,
+      (SELECT c.reason FROM tickyone_lunch_correction c
+        WHERE c.tenant_id=r.tenant_id AND c.entity_id=r.entity_id AND c.day=r.day AND c.employee_id=r.employee_id
+        ORDER BY c.revision DESC LIMIT 1)
+    FROM tickyone_lunch_response r WHERE r.tenant_id=? AND r.entity_id=? AND r.day>=? AND r.day<=?${code ? " AND r.employee_id=?" : ""}
     UNION ALL
-    SELECT 1,m.day,m.employee_id,NULL,m.employee_snapshot,NULL FROM tickyone_lunch_roster_member m
-    WHERE m.tenant_id=? AND m.entity_id=? AND m.day>=? AND m.day<=?
+    SELECT 1,m.day,m.employee_id,NULL,m.employee_snapshot,NULL,NULL FROM tickyone_lunch_roster_member m
+    WHERE m.tenant_id=? AND m.entity_id=? AND m.day>=? AND m.day<=?${code ? " AND m.employee_id=?" : ""}
       AND NOT EXISTS (SELECT 1 FROM tickyone_lunch_response r
         WHERE r.tenant_id=m.tenant_id AND r.entity_id=m.entity_id AND r.day=m.day AND r.employee_id=m.employee_id)
-    ORDER BY entry_type,day DESC,employee_id LIMIT ?`, [...bounds, ...bounds, ...bounds, historyLimit + 32]);
+    ORDER BY entry_type,day DESC,employee_id LIMIT ?`, [...bounds, ...reportBounds, ...reportBounds, historyLimit + 32]);
   const responses = entries.filter(({ entry_type }) => entry_type === 1);
-  if (responses.length > historyLimit) throw new AppError(422, "More than 10,000 entries. Choose a shorter date range.");
-  const staff = new Map(JSON.parse(entity.content).staff.filter(({ company }) => company === entity.id).map((person) => [person.id, person]));
+  if (responses.length > historyLimit) throw new AppError(422, "More than 10,000 entries. Narrow the dates or enter an employee code.");
+  const enabled = await overrideFor(tx, claims.tenantId, entity.id);
+  const canCorrectToday = enabled && time >= await cutoffFor(tx, claims.tenantId, entity.id);
   const rosters = entries.filter(({ entry_type }) => entry_type === 0).map(({ day, captured_at }) => ({ day, capturedAt: captured_at }));
-  const rows = responses.map(({ day, employee_id, choice, employee_snapshot }) => {
+  const rows = responses.map(({ day, employee_id, choice, employee_snapshot, correction }) => {
     const person = staff.get(employee_id);
     const details = employee_snapshot ? JSON.parse(employee_snapshot) : person ? identity(person) : { code: employee_id };
-    return { day, choice, ...details, identitySource: !choice ? "roster" : employee_snapshot ? "recorded" : person ? "current" : "id-only" };
+    return { day, choice, ...details, identitySource: !choice ? "roster" : employee_snapshot ? "recorded" : person ? "current" : "id-only",
+      ...(correction ? { correction } : {}), ...(enabled && choice && (day < today || canCorrectToday) ? { correctionEmployeeId: employee_id } : {}) };
   });
   return { company: entity.name, from, through, rows, rosters };
 }
 
-module.exports = { cutoffFor, setCutoff, list, respond, history, captureRosters, dailyCounts };
+module.exports = { cutoffFor, setCutoff, overrideFor, setOverride, list, respond, correct, history, captureRosters, dailyCounts };

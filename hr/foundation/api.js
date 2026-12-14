@@ -33,7 +33,7 @@ const workplaceOverview = require("./workplace-overview");
 const response = (status, body) => ({ status, body, headers: { "Cache-Control": "no-store" } });
 const preferenceRoles = ["hr", "employee", "reviewer"];
 const adminActions = ["set-modules", "set-notification-policy", "set-branding", "set-approval-routes", "set-approval-deadlines",
-  "set-approval-escalation", "set-lunch-cutoff", "set-ticket-targets", ...connectedApps.actions];
+  "set-approval-escalation", "set-lunch-cutoff", "set-lunch-override", "set-ticket-targets", ...connectedApps.actions];
 
 async function access(tx, claims, kind, action) {
   const { tenantId, subjectId, role } = claims;
@@ -154,6 +154,14 @@ async function manageSettings(tx, claims, context, body) {
         });
         entity.revision = revision;
       }
+    } else if (body.action === "set-lunch-override") {
+      const revision = await lunch.setOverride(tx, tenantId, entity, body.values.enabled);
+      if (revision !== null) {
+        await recordAudit(tx, claims, entity, {
+          id: crypto.randomUUID(), actor: actor.name, action: "lunch-override", record: entity.id, at: new Date().toISOString(),
+        });
+        entity.revision = revision;
+      }
     } else if (body.action === "set-ticket-targets") {
       const revision = await helpdesk.setTargets(tx, tenantId, entity, body.values.hours);
       if (revision !== null) {
@@ -180,7 +188,9 @@ async function manageSettings(tx, claims, context, body) {
     entities.push({
       id, name, modules, latestChange, branding, notificationChannels: await notifications.policy(tx, tenantId, id),
       deliverySummary: await notifications.deliverySummary(tx, tenantId, id),
-      ...(modules.includes("lunch") ? { lunchCutoff: await lunch.cutoffFor(tx, tenantId, id) } : {}),
+      ...(modules.includes("lunch") ? {
+        lunchCutoff: await lunch.cutoffFor(tx, tenantId, id), lunchOverride: await lunch.overrideFor(tx, tenantId, id),
+      } : {}),
       ...(modules.includes("helpdesk") ? { ticketTargets: await helpdesk.targets(tx, tenantId, id) } : {}),
       approvalRoutes, finalApprovalRoutes, approvalHours, escalationReviewer, reviewers: await routing.reviewers(tx, tenantId, id),
     });
@@ -328,6 +338,10 @@ async function write(tx, claims, context, body) {
   }
   if (body.action === "lunch-respond") {
     await lunch.respond(tx, claims, context.actor.name, entity, body.values);
+    return;
+  }
+  if (body.action === "lunch-correct") {
+    await lunch.correct(tx, claims, context.actor.name, entity, body.values);
     return;
   }
   if (workspaceApps.moduleFor(body.action) === "lunch") {

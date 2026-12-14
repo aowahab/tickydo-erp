@@ -152,6 +152,9 @@ const demoSeatBookings = [
 ];
 const demoLunchCutoffs = new Map();
 const demoLunchChoices = new Map();
+const demoLunchOverrides = new Map();
+const demoLunchCorrections = new Map();
+let lunchHistoryFilters = null;
 const demoLunchClaims = [];
 let lunchClaimFilters = null;
 const demoTicketTargets = new Map();
@@ -523,9 +526,10 @@ function moduleSettings() {
   const entities = workspace ? user.entities : db.companies.map(({ company: name }) => ({
     id: name, name, branding: demoBranding.get(name) || defaultBranding,
     notificationChannels: demoAvailable(name), lunchCutoff: demoLunchCutoffs.get(name) || "11:00", ticketTargets: demoTicketTargets.get(name) || {},
+    lunchOverride: demoLunchOverrides.get(name) || false,
     ...(demoModules.get(name) || { modules: TickyWorkspace.ids }),
   }));
-  for (const { id, name, modules, latestChange, notificationChannels, branding, lunchCutoff, ticketTargets } of entities) {
+  for (const { id, name, modules, latestChange, notificationChannels, branding, lunchCutoff, ticketTargets, lunchOverride } of entities) {
     if (company && company !== name) continue;
     const change = btn("Edit apps", () => modal(
       "Apps for " + name,
@@ -591,7 +595,18 @@ function moduleSettings() {
         }
       }, "Use 0 to turn off a target. Changes apply to new and reopened tickets.",
     )) : null;
-    view.append(el("article", box("line", el("h2", name), box("actions", change, channels, editBranding, editLunch, editTickets)),
+    const editOverride = modules.includes("lunch") ? btn("Lunch corrections policy", () => modal(
+      "Lunch corrections for " + name, [["enabled", "Allow HR to correct closed lunch responses", "checkbox", lunchOverride]],
+      async (fields) => {
+        const enabled = fields.enabled === "on";
+        if (token) await save("set-lunch-override", { entityId: id, enabled });
+        else if (enabled !== lunchOverride) {
+          demoLunchOverrides.set(name, enabled);
+          logDemoConfiguration(name, "lunch-override");
+        }
+      },
+    )) : null;
+    view.append(el("article", box("line", el("h2", name), box("actions", change, channels, editBranding, editLunch, editOverride, editTickets)),
       el("p", catalog.filter((app) => modules.includes(app.id)).map((app) => app.name).join(" · ") || "No apps enabled."),
       el("p", "Notification channels · " + (notificationChannels.map((id) => channelLabels[id]).join(", ") || "Off")),
       el("p", "Branding · " + (branding.displayName || name) + " · " + themeLabels[branding.theme]),
@@ -2293,7 +2308,8 @@ function lunchHistory(reportCompanies, currentDay, sandboxReport) {
   const preview = el("div");
   const form = el("form");
   form.className = "audit-filters";
-  const companySelect = select(reportCompanies.map(({ id, name }) => [id, name]));
+  const prior = reportCompanies.some(({ id }) => id === lunchHistoryFilters?.entityId) ? lunchHistoryFilters : null;
+  const companySelect = select(reportCompanies.map(({ id, name }) => [id, name]), prior?.entityId);
   const from = el("input");
   const through = el("input");
   for (const field of [from, through]) {
@@ -2301,11 +2317,27 @@ function lunchHistory(reportCompanies, currentDay, sandboxReport) {
     field.max = currentDay;
     field.required = true;
   }
-  from.value = currentDay.slice(0, 7) + "-01";
-  through.value = currentDay;
+  from.value = prior?.from || currentDay.slice(0, 7) + "-01";
+  through.value = prior?.through || currentDay;
+  const employeeCode = el("input");
+  employeeCode.type = "search";
+  employeeCode.value = prior?.employeeCode || "";
   const submit = el("button", "View history");
   form.append(el("label", "Report company", companySelect), el("label", "From (Dhaka)", from),
-    el("label", "Through (Dhaka)", through), submit);
+    el("label", "Through (Dhaka)", through), el("label", "Employee code (optional)", employeeCode), submit);
+
+  function correction(report, row) {
+    const control = row.correctionEmployeeId ? btn("Correct", () => modal("Correct lunch response", [
+      ["choice", "Corrected response", row.choice === "yes" ? [["no", "No"]] : [["yes", "Yes"]]],
+      ["reason", "Reason"],
+    ], async ({ choice, reason }) => {
+      const why = reason.trim();
+      if (!why || why.length > 120) throw Error("Enter a reason of up to 120 characters.");
+      if (token) await save("lunch-correct", { company: report.company, day: row.day, employeeId: row.correctionEmployeeId, choice, reason: why });
+      else demoLunchCorrections.set(JSON.stringify([report.company, row.day, row.code]), { choice, correction: why });
+    }, row.day + " · " + row.name)) : null;
+    return el("div", row.correction ? el("p", row.correction) : null, control);
+  }
 
   function show(report) {
     const query = el("input");
@@ -2324,8 +2356,8 @@ function lunchHistory(reportCompanies, currentDay, sandboxReport) {
         TickyWorkspace.lunchCsv(report.company, TickyRoomTime.localInput(Date.now()).slice(0, 10), filtered),
       )) : null;
       rows.replaceChildren(el("div", box("line", el("p", "Yes " + totals.yes + " · No " + totals.no + " · Unanswered " + totals.unanswered), csv),
-        page.length ? table("Lunch records", ["Date", "Employee code or ID", "Employee", "Site", "Response", "Employee details"],
-          page.map((row) => [row.day, row.code, row.name || "—", row.site || "—", TickyWorkspace.lunchChoice(row.choice), labels[row.identitySource]]))
+        page.length ? table("Lunch records", ["Date", "Employee code or ID", "Employee", "Site", "Response", "Employee details", "Last correction"],
+          page.map((row) => [row.day, row.code, row.name || "—", row.site || "—", TickyWorkspace.lunchChoice(row.choice), labels[row.identitySource], correction(report, row)]))
           : el("p", "No lunch records match."),
         filtered.length > pageSize ? box("actions",
           offset ? btn("Previous responses", () => renderRows(offset - pageSize)) : null,
@@ -2343,9 +2375,8 @@ function lunchHistory(reportCompanies, currentDay, sandboxReport) {
     renderRows();
   }
 
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    const range = { from: from.value, through: through.value };
+  async function load() {
+    const range = { from: from.value, through: through.value, employeeCode: employeeCode.value.trim() || undefined };
     if (!TickyRoomTime.dayRange(range.from, range.through, 31) || range.through > currentDay) {
       preview.replaceChildren(el("p", "Choose up to 31 days ending today or earlier (Dhaka)."));
       return;
@@ -2354,6 +2385,7 @@ function lunchHistory(reportCompanies, currentDay, sandboxReport) {
     preview.replaceChildren(el("p", "Loading history…"));
     try {
       const entityId = companySelect.value;
+      lunchHistoryFilters = { ...range, entityId };
       const report = token ? await privateRequest(token, { action: "lunch-history", values: { ...range, entityId } }) : sandboxReport(entityId, range);
       if (preview.isConnected) show(report);
     } catch (error) {
@@ -2361,9 +2393,17 @@ function lunchHistory(reportCompanies, currentDay, sandboxReport) {
     } finally {
       submit.disabled = false;
     }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    load();
   };
-  return el("article", el("details", el("summary", "Lunch history"),
-    form, preview));
+  const panel = el("details", el("summary", "Lunch history"), form, preview);
+  panel.open = Boolean(prior);
+  panel.ontoggle = () => {
+    if (panel.open && prior && !preview.childElementCount) load();
+  };
+  return el("article", panel);
 }
 
 function lunchBoard() {
@@ -2412,8 +2452,13 @@ function lunchBoard() {
           ...row, day: yesterday, choice: ["yes", "no"][index] ?? null, identitySource: index < 2 ? "recorded" : "roster",
         }));
         const includes = ({ day }) => day >= range.from && day <= range.through;
+        const rows = [...submitted, ...samples].filter((row) => includes(row) &&
+          (!range.employeeCode || row.code === range.employeeCode.toUpperCase())).map((row) => ({
+          ...row, ...demoLunchCorrections.get(JSON.stringify([name, row.day, row.code])),
+          ...(row.choice && demoLunchOverrides.get(name) && row.day < today ? { correctionEmployeeId: row.code } : {}),
+        }));
         return {
-          company: name, ...range, rows: [...submitted, ...samples].filter(includes),
+          company: name, ...range, rows,
           rosters: [{ day: yesterday, capturedAt: yesterday + "T05:00:00Z" }].filter(includes),
         };
       }) : null;
@@ -2429,6 +2474,7 @@ function lunchBoard() {
           response, roster);
       }));
       if (claims?.firstElementChild.open) claims.firstElementChild.ontoggle();
+      if (reports?.firstElementChild.open) reports.firstElementChild.ontoggle();
     } catch (error) {
       if (results.isConnected) results.replaceChildren(el("p", error.message));
     }
@@ -2487,6 +2533,7 @@ function render() {
   if (page !== "Assets") assetFilters = null;
   if (page !== "Transport") tripFilters = null;
   if (page !== "Lunch") lunchClaimFilters = null;
+  if (page !== "Lunch") lunchHistoryFilters = null;
   const nav = $("nav");
   nav.replaceChildren();
   for (const [group, pages] of Object.entries(navigation)) {

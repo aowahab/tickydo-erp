@@ -16,7 +16,7 @@ const TickyWorkspace = (() => {
     { id: "links", name: "Connected apps", pages: ["Connected apps"], employee: ["Connected apps"], actions: [], data: [], optional: true },
     { id: "directory", name: "Directory", pages: ["Directory"], employee: ["Directory"], actions: [], data: [], optional: true },
     { id: "lunch", name: "Lunch", pages: ["Lunch"], employee: ["Lunch"],
-      actions: ["lunch-respond", "lunch-claim-submit", "lunch-claim-confirm", "lunch-claim-decline"], data: [], optional: true },
+      actions: ["lunch-respond", "lunch-correct", "lunch-claim-submit", "lunch-claim-confirm", "lunch-claim-decline"], data: [], optional: true },
     { id: "seats", name: "Seat booking", pages: ["Seat booking"], employee: ["Seat booking"],
       actions: ["seat-create", "seat-pause", "seat-resume", "seat-book", "seat-cancel"], data: [], optional: true },
     { id: "helpdesk", name: "Helpdesk", pages: ["Helpdesk"], employee: ["Helpdesk"],
@@ -40,7 +40,7 @@ const TickyWorkspace = (() => {
     "approval-routing", "approval-deadline", "approval-escalation",
     "organization-company", "organization-site", "organization-department",
     "connected-app-add", "connected-app-edit", "connected-app-retire",
-    "lunch-cutoff", "ticket-targets",
+    "lunch-cutoff", "lunch-override", "ticket-targets",
   ];
   const connectedProviders = { microsoft: "Microsoft 365", sap: "SAP", other: "Other" };
   const connectedAudiences = { all: "All company users", hr: "HR operators", reviewer: "Reviewers", employee: "Employees" };
@@ -89,9 +89,9 @@ const TickyWorkspace = (() => {
   }
   function lunchCsv(company, printed, entries) {
     return csv([
-      ["Serial", "Company", "Lunch date (Dhaka)", "Print date (Dhaka)", "Employee code or ID", "Employee", "Site", "Response", "Employee details"],
-      ...entries.map(({ day, code, name, site, choice, identitySource }, index) =>
-        [index + 1, company, day, printed, code, name, site, lunchChoice(choice), identitySource]),
+      ["Serial", "Company", "Lunch date (Dhaka)", "Print date (Dhaka)", "Employee code or ID", "Employee", "Site", "Response", "Employee details", "Correction reason"],
+      ...entries.map(({ day, code, name, site, choice, identitySource, correction }, index) =>
+        [index + 1, company, day, printed, code, name, site, lunchChoice(choice), identitySource, correction]),
     ]);
   }
   const lunchChoice = (choice) => ({ yes: "Yes", no: "No" })[choice] || "Unanswered";

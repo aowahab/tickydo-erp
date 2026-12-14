@@ -101,7 +101,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "011-notification-runs", "012-tenant-organization", "013-tenant-member-access", "014-issued-access",
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
-      "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims"]);
+      "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -1300,6 +1300,33 @@ test("native lunch separates no from unanswered and enforces the Dhaka cutoff an
   assert.ok(exported.includes('"1","Shared Company","2026-12-15","2026-12-15","SAMPLE-01"'));
   assert.ok(exported.includes(`"'=SAMPLE(""Bangla বাংলা"")","Head Office","No","recorded"`));
   assert.ok(exported.includes('"Unanswered","roster"'));
+  assert.deepEqual((await history("a", { employeeCode: "sample-01" })).body.rows, [byChoice.no]);
+  assert.deepEqual((await history("a", { employeeCode: "UNKNOWN" })).body.rows, []);
+  const correction = { company, day, employeeId: self.id, choice: "yes", reason: "Synthetic paper register verified" };
+  const configRevision = (await request("f")).body.revision;
+  assert.equal((await action("a", configRevision, "lunch-correct", correction)).status, 403);
+  assert.equal((await action("a", configRevision, "set-lunch-override", { entityId: "shared", enabled: true })).status, 403);
+  const override = await action("f", configRevision, "set-lunch-override", { entityId: "shared", enabled: true });
+  assert.equal(override.status, 200);
+  assert.equal(override.body.user.entities[0].lunchOverride, true);
+  assert.equal((await action("e", override.body.revision, "lunch-correct", correction)).status, 403);
+  assert.equal((await action("a", override.body.revision, "lunch-correct", { ...correction, employeeId: other.id })).status, 404);
+  assert.equal((await action("a", override.body.revision, "lunch-correct", { ...correction, reason: "" })).status, 400);
+  const corrected = await action("a", override.body.revision, "lunch-correct", correction);
+  assert.equal(corrected.status, 200);
+  const [edited] = (await history("a", { employeeCode: "SAMPLE-01" })).body.rows;
+  assert.equal(edited.choice, "yes");
+  assert.equal(edited.correction, correction.reason);
+  assert.equal(edited.correctionEmployeeId, self.id);
+  const [changeEvent] = corrected.body.data.events.filter(({ action }) => action === "lunch-correct");
+  const changeRecord = await db.get(`SELECT before_choice,after_choice,subject_id FROM tickyone_lunch_correction
+    WHERE tenant_id=? AND entity_id='shared' AND id=?`, [tenant, changeEvent.record]);
+  assert.deepEqual({ ...changeRecord }, { before_choice: "no", after_choice: "yes", subject_id: "operator" });
+  const disabled = await action("f", corrected.body.revision, "set-lunch-override", { entityId: "shared", enabled: false });
+  assert.equal(disabled.status, 200);
+  const [retained] = (await history("a", { employeeCode: "SAMPLE-01" })).body.rows;
+  assert.equal(retained.correction, correction.reason);
+  assert.equal(retained.correctionEmployeeId, undefined);
 });
 
 test("seat booking scopes desks, enforces one per day, and releases cancelled desks", async (t) => {
