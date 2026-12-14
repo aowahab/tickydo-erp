@@ -2,6 +2,7 @@
 
 const { AppError } = require("../../lib/errors");
 const { references, visible, excerpts } = require("../../public/tickyone/notice-answers");
+const aiOperations = require("./ai-operations");
 
 async function prepare(tx, claims, workspaces, values) {
   if (!["hr", "reviewer", "employee"].includes(claims.role)) throw new AppError(403, "Notice assistant access denied.");
@@ -17,28 +18,22 @@ async function prepare(tx, claims, workspaces, values) {
   [claims.tenantId, ...companies.keys(), day]);
   const sources = references(rows.map((row) => ({ ...row, company: companies.get(row.entity_id) })), question);
   return prepareAnswer(tx, claims, question, sources, values.useProvider, {
-    model: process.env.TICKYONE_NOTICE_AI_MODEL, tenant: process.env.TICKYONE_NOTICE_AI_TENANT,
+    model: process.env.TICKYONE_NOTICE_AI_MODEL, tenant: process.env.TICKYONE_NOTICE_AI_TENANT, feature: "notices",
   });
 }
 
-async function prepareAnswer(tx, claims, question, sources, useProvider, { model, tenant }) {
+async function prepareAnswer(tx, claims, question, sources, useProvider, { model, tenant, feature }) {
   const key = process.env.OPENAI_API_KEY;
   const approved = sources.filter(({ aiAllowed }) => aiAllowed);
   const permitted = useProvider === true && claims.tenantId === tenant && model && key && approved.length;
   if (!permitted) return { sources };
 
-  const utcDay = new Date().toISOString().slice(0, 10);
-  const reserved = await tx.get(`INSERT INTO tickyone_ai_meter (tenant_id,day,calls) VALUES (?,?,1)
-    ON CONFLICT (tenant_id,day) DO UPDATE SET calls=tickyone_ai_meter.calls+1
-    WHERE tickyone_ai_meter.calls<25 RETURNING calls`, [claims.tenantId, utcDay]);
-  if (!reserved) return { sources, allowanceExhausted: true };
-  return { sources, provider: { question, approved, model, key } };
+  const operation = await aiOperations.reserve(tx, claims.tenantId, feature, approved.length);
+  if (!operation) return { sources, allowanceExhausted: true };
+  return { sources, operation, provider: { question, approved, model, key } };
 }
 
-async function answer(prepared, fetcher = fetch) {
-  const fallback = { ...excerpts(prepared.sources), ...(prepared.allowanceExhausted ? { allowanceExhausted: true } : {}) };
-  if (!prepared.provider) return fallback;
-  const { question, approved, model, key } = prepared.provider;
+async function modelAnswer({ question, approved, model, key }, fetcher) {
   const labels = new Map(approved.map((source, index) => ["S" + (index + 1), source]));
   const sourcePayload = Array.from(labels, ([sourceId, source]) => ({ sourceId, title: source.title, excerpt: source.excerpt }));
   try {
@@ -57,17 +52,31 @@ async function answer(prepared, fetcher = fetch) {
         } } },
       }),
     });
-    if (!response.ok) return fallback;
+    if (!response.ok) return { outcome: "provider_error" };
     const result = await response.json();
-    if (result.status !== "completed") return fallback;
+    if (result?.status !== "completed") return { outcome: "invalid_response" };
     const item = result.output?.find(({ type }) => type === "message")?.content?.find(({ type }) => type === "output_text");
     const content = JSON.parse(item?.text || "null");
     if (!content || typeof content.answer !== "string" || !content.answer.trim() || content.answer.length > 1600 ||
-        !Array.isArray(content.sourceIds) || !content.sourceIds.length || content.sourceIds.some((id) => !labels.has(id))) return fallback;
-    return { mode: "model", answer: content.answer, sources: visible([...new Set(content.sourceIds)].map((id) => labels.get(id))) };
-  } catch {
-    return fallback;
+        !Array.isArray(content.sourceIds) || !content.sourceIds.length || content.sourceIds.some((id) => !labels.has(id))) {
+      return { outcome: "invalid_response" };
+    }
+    return { outcome: "answered", result: { mode: "model", answer: content.answer,
+      sources: visible([...new Set(content.sourceIds)].map((id) => labels.get(id))) } };
+  } catch (error) {
+    if (error?.name === "TimeoutError") return { outcome: "timeout" };
+    return { outcome: error instanceof SyntaxError ? "invalid_response" : "provider_error" };
   }
+}
+
+async function answer(prepared, db, fetcher = fetch) {
+  const fallback = { ...excerpts(prepared.sources), ...(prepared.allowanceExhausted ? { allowanceExhausted: true } : {}) };
+  if (!prepared.provider) return fallback;
+  const { outcome, result } = await modelAnswer(prepared.provider, fetcher);
+  await aiOperations.finish(db, prepared.operation, outcome).catch(() => {
+    // The committed reservation still accounts for the request if its final outcome cannot be saved.
+  });
+  return result ?? fallback;
 }
 
 module.exports = { prepare, prepareAnswer, answer };

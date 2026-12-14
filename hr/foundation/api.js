@@ -505,7 +505,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       const workspace = await read(tx, claims, context);
       return change ? { ...workspace, ...change } : workspace;
     });
-    return response(200, ["ask-notices", "policy-ask"].includes(body.action) ? await noticeAssistant.answer(result) : result);
+    return response(200, ["ask-notices", "policy-ask"].includes(body.action) ? await noticeAssistant.answer(result, db) : result);
   } catch (error) {
     if (error instanceof AppError) return response(error.status, { error: error.message });
     return response(503, { error: "Tenant HR storage unavailable." });

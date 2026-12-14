@@ -104,7 +104,7 @@ async function ask(tx, claims, workspaces, values) {
     ORDER BY v.decided_at DESC,d.id LIMIT 500`, [...scope, ...audiences[claims.role]]);
   const sources = references(rows, question);
   return prepareAnswer(tx, claims, question, sources, values.useProvider, {
-    model: process.env.TICKYONE_KNOWLEDGE_AI_MODEL, tenant: process.env.TICKYONE_KNOWLEDGE_AI_TENANT,
+    model: process.env.TICKYONE_KNOWLEDGE_AI_MODEL, tenant: process.env.TICKYONE_KNOWLEDGE_AI_TENANT, feature: "policies",
   });
 }
 

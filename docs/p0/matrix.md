@@ -31,7 +31,7 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 |B04 Flow|P4|Planned|E03|—|Simulate thresholds and rollback published workflow versions|
 |B05 Apps|P7|Planned|B04, E04|—|Isolate draft apps and validate publishing rights|
 |B06 Analytics|P7|In progress|E05|U, F|Reconcile scoped KPIs, scheduled reports and scenario assumptions|
-|B07 AI controls|P3|In progress|E04|[Notice assistant](../p3/notice-assistant.md), [Policy Library provider consent](../p3/policy-library.md)|Verify provider retention and evaluation, broader redaction, and provider operation logs|
+|B07 AI controls|P3|In progress|E04|[Notice assistant](../p3/notice-assistant.md), [Policy Library provider consent](../p3/policy-library.md), [AI operations](../p3/notice-assistant.md#ai-usage)|Verify provider retention and evaluation, broader redaction and approved data handling|
 |C01 Portals|P1–8|In progress|E02–04|H, T, [Tenant organization](../p1/tenant-organization.md), [Member access](../p1/member-access.md)|Verify enterprise and external identities and privileged support controls|
 |C02 Workspace|P1–2|In progress|A03, E03|U, H|Verify personal inbox, app launcher and authorised group summary|
 |C03 Search and UX|P2–4|In progress|A15, E04|U, [Workspace search](../p1/workspace-search.md)|Check bilingual navigation, full keyboard and assistive-technology access, indexed search and offline conflicts|

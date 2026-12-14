@@ -1039,6 +1039,57 @@ function peopleAccess(tools) {
   load([null]);
 }
 
+function aiUsage() {
+  const now = new Date();
+  const day = el("input");
+  day.type = "date";
+  day.required = true;
+  day.value = now.toISOString().slice(0, 10);
+  const today = day.value;
+  const form = el("form", el("label", "Date (UTC)", day), el("button", "Show usage"));
+  form.className = "audit-filters";
+  const output = el("div");
+  view.append(form, output);
+  const kinds = { notices: "Notices", policies: "Policy Library" };
+  const outcomes = {
+    reserved: "Outcome pending", answered: "Answered", timeout: "Timed out",
+    provider_error: "Provider unavailable", invalid_response: "Invalid response",
+  };
+  const mockEntries = [
+    { feature: "policies", sourceCount: 2, startedAt: now.toISOString(), outcome: "answered" },
+    { feature: "notices", sourceCount: 1, startedAt: now.toISOString(), outcome: "timeout" },
+  ];
+  const utcTime = new Intl.DateTimeFormat("en-GB", { timeStyle: "medium", timeZone: "UTC" });
+  let sequence = 0;
+  async function load(selectedDay, cursors) {
+    const id = ++sequence;
+    output.replaceChildren(el("p", "Loading AI usage…"));
+    try {
+      const data = token ? await privateRequest(token, { action: "list-ai-operations", values: { day: selectedDay, cursor: cursors.at(-1) } }) :
+        { calls: selectedDay === today ? mockEntries.length : 0, limit: 25, entries: selectedDay === today ? mockEntries : [], next: null };
+      if (id !== sequence || !output.isConnected) return;
+      const rows = data.entries.map((entry) => [
+        utcTime.format(new Date(entry.startedAt)), kinds[entry.feature], entry.sourceCount, outcomes[entry.outcome],
+      ]);
+      output.replaceChildren(
+        el("p", data.calls + " of " + data.limit + " provider requests reserved for " + selectedDay + " UTC."),
+        rows.length ? table("Tenant provider requests", ["Time (UTC)", "Feature", "Approved excerpts", "Outcome"], rows) :
+          el("p", "No provider requests recorded for this date."),
+        box("actions",
+          cursors.length > 1 ? btn("Previous page", () => load(selectedDay, cursors.slice(0, -1))) : null,
+          data.next ? btn("Next page", () => load(selectedDay, [...cursors, data.next])) : null),
+      );
+    } catch (error) {
+      if (id === sequence && output.isConnected) output.replaceChildren(el("p", error.message));
+    }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    load(day.value, [undefined]);
+  };
+  load(today, [undefined]);
+}
+
 function workspaceSearch() {
   const input = el("input");
   input.type = "search";
@@ -2518,7 +2569,7 @@ function render() {
   const workplacePages = [...(showWorkplaceOverview ? ["Workplace overview"] : []), ...workplaceApps.flatMap(({ pages }) => pages)];
   const fullCompanyView = !admin && allCompanies.filter((name) => !company || name === company)
     .every((name) => TickyWorkspace.defaultIds.every((id) => enabled(id, name)));
-  const navigation = tenantAdmin ? { ADMINISTRATION: ["Organization", "People & access"] }
+  const navigation = tenantAdmin ? { ADMINISTRATION: ["Organization", "People & access", "AI usage"] }
     : admin ? { ADMINISTRATION: ["Module settings", "Approval routing", "Delivery monitor", "Audit history", "Connected apps"] }
     : scopedApps
     ? {
@@ -2539,6 +2590,7 @@ function render() {
   if (demoSettings || (workspace && ["hr", "reviewer"].includes(user.role) && apps.some(({ id }) => id === "audit"))) {
     navigation.CONTROL = [...(navigation.CONTROL || []), "Audit history"];
   }
+  if (demoSettings) navigation.CONTROL.push("AI usage");
   if (!Object.values(navigation).flat().includes(page)) page = tenantAdmin ? "Organization" : admin ? "Module settings" : "Apps";
   if (page !== "People & access") issuedPreview = null;
   if (page !== "Helpdesk") ticketSelection = null;
@@ -2574,7 +2626,7 @@ function render() {
     render();
   };
   $("header").replaceChildren(
-    filter,
+    ...(page === "AI usage" ? [] : [filter]),
     el(
       "p",
       token
@@ -2637,6 +2689,8 @@ function render() {
     organizationAdmin(tools);
   } else if (page === "People & access") {
     peopleAccess(tools);
+  } else if (page === "AI usage") {
+    aiUsage();
   } else if (page === "Search") {
     workspaceSearch();
   } else if (page === "Notices") {

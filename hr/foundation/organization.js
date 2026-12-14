@@ -4,6 +4,7 @@ const HR = require("../../public/tickyone/model");
 const { AppError } = require("../../lib/errors");
 const { validId, safeLabel } = require("./policy");
 const memberAccess = require("./member-access");
+const aiOperations = require("./ai-operations");
 
 const creationActions = {
   "create-entity": "organization-company", "create-site": "organization-site", "create-department": "organization-department",
@@ -56,7 +57,7 @@ async function create(tx, claims, actor, body) {
 
 async function manage(tx, kind, claims, body) {
   const { tenantId, subjectId, role } = claims;
-  const writing = body.action && body.action !== "list-access";
+  const writing = body.action && !["list-access", "list-ai-operations"].includes(body.action);
   const lock = kind === "pg" ? (writing ? " FOR UPDATE" : " FOR SHARE") : "";
   const tenant = await tx.get("SELECT id,name,org_revision FROM tickyone_tenant WHERE id=?" + lock, [tenantId]);
   if (!tenant) throw new AppError(403, "Access denied.");
@@ -65,6 +66,7 @@ async function manage(tx, kind, claims, body) {
     WHERE g.tenant_id=? AND g.subject_id=? AND s.enabled=1`, [tenantId, subjectId]);
   if (!administrator) throw new AppError(403, "Access denied.");
   if (body.action === "list-access") return memberAccess.list(tx, tenantId, body.values);
+  if (body.action === "list-ai-operations") return aiOperations.list(tx, tenantId, body.values);
   let issuedCredential;
   if (writing) {
     const membershipChange = memberAccess.actions.includes(body.action);

@@ -10,3 +10,9 @@
 The live model path requires an approved server configuration with `TICKYONE_NOTICE_AI_TENANT`, `TICKYONE_NOTICE_AI_MODEL`, and `OPENAI_API_KEY`. Runtime secrets belong in the deployment's approved secret store. No key is included or required for local excerpt search. The tested integration uses a mocked Responses endpoint result. The request sets `store: false`; provider-side retention and licensing still depend on the approved account terms.
 
 For the passwordless demo, select **Delta Foods → Notices → Ask notices** and ask about the safety briefing. The returned excerpt is attributed to the published sample notice.
+
+## AI usage
+
+Tenant administrators can open **AI usage** to see the shared UTC-day request count and outcomes for Notices and Policy Library. Each eligible provider request reserves one allowance and records its feature, time, and approved excerpt count in the same transaction. The completed record shows whether the provider answered, timed out, was unavailable, or returned an invalid result. A reservation left pending has an unconfirmed outcome. The log stores neither the question nor the excerpts, response, user identity, or provider credentials. The daily count can include activity from before operations logging was introduced.
+
+Migration 039 adds these operation records. Synthetic tests verify role and tenant isolation, UTC day selection, pagination, quota accounting, and provider fallbacks. The sandbox has fictional examples.

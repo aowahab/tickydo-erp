@@ -103,7 +103,7 @@ test("isolates tenants and company writes, binds identity by ID, and audits appr
       "015-workplace-notices", "016-meeting-rooms", "017-connected-apps", "018-notice-assistant", "019-workplace-lunch",
       "020-workplace-seats", "021-seat-availability", "022-lunch-history", "023-lunch-rosters", "024-seat-reports", "025-helpdesk",
       "026-helpdesk-ownership", "027-visitors", "028-assets", "029-transport", "030-lunch-claims", "031-lunch-corrections",
-      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals"]);
+      "032-exam-bank", "033-exam-attempts", "034-policy-library", "035-hiring-intake", "036-hiring-workflow", "037-hiring-handoffs", "038-exam-appeals", "039-ai-operations"]);
   if (db.kind === "pg") assert.equal((await db.get("SELECT to_regclass('hr_workspace') AS name")).name, null);
   else assert.equal(await db.get("SELECT name FROM sqlite_master WHERE name='hr_workspace'"), null);
   assert.equal((await request("f")).status, 403);
@@ -1087,13 +1087,17 @@ test("connected app links require HTTPS and respect company and audience permiss
 test("notice answers use current scoped sources and only approved excerpts reach the mocked model", async () => {
   const tenant = "knowledge-alpha";
   const db = await database();
-  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules: ["notices"] }, ...alpha.entities.slice(1)] };
+  const admin = subject("ai-admin", "Sample AI administrator", [{ role: "tenant-admin" }]);
+  const group = { ...alpha, id: tenant, entities: [{ ...alpha.entities[0], modules: ["notices"] }, ...alpha.entities.slice(1)],
+    subjects: [...alpha.subjects, admin] };
   process.env.HR_TENANT_ACCESS = JSON.stringify({
     [digest(key("a"))]: claims(tenant, "operator", "hr"),
     [digest(key("b"))]: claims("knowledge-beta", "operator", "hr"),
     [digest(key("c"))]: claims(tenant, "review", "reviewer"),
+    [digest(key("d"))]: claims(tenant, admin.id, "tenant-admin"),
+    [digest(key("e"))]: claims("knowledge-beta", admin.id, "tenant-admin"),
   });
-  await provision(db, { tenants: [group, { ...beta, id: "knowledge-beta", entities: [{ ...beta.entities[0], modules: ["notices"] }] }] });
+  await provision(db, { tenants: [group, { ...beta, id: "knowledge-beta", entities: [{ ...beta.entities[0], modules: ["notices"] }], subjects: [...beta.subjects, admin] }] });
   const company = "Shared Company";
   const revision = (await request("a")).body.revision;
   const draft = await action("a", revision, "notice-create", {
@@ -1119,6 +1123,10 @@ test("notice answers use current scoped sources and only approved excerpts reach
   assert.deepEqual(result.body.sources.map(({ title }) => title).sort(), ["Safety instruction", "Safety team notes"]);
   assert.equal((await ask("a", { question: "x".repeat(301) })).status, 400);
 
+  const usage = (account, values = {}) => request(account, { action: "list-ai-operations", values });
+  assert.equal((await usage("c")).status, 403);
+  assert.equal((await usage("d", { day: "2026-02-30" })).status, 400);
+  assert.deepEqual((await usage("d")).body.entries, []);
   const variables = ["OPENAI_API_KEY", "TICKYONE_NOTICE_AI_MODEL", "TICKYONE_NOTICE_AI_TENANT"];
   const previous = Object.fromEntries(variables.map((name) => [name, process.env[name]]));
   try {
@@ -1130,7 +1138,7 @@ test("notice answers use current scoped sources and only approved excerpts reach
     const prepare = (optIn) => db.tx((tx) => noticeAssistant.prepare(tx, actor, workspace, { ...query, useProvider: optIn }));
     assert.equal((await prepare(false)).provider, undefined);
     const prepared = await prepare(true);
-    const response = await noticeAssistant.answer(prepared, async (url, options) => {
+    const response = await noticeAssistant.answer(prepared, db, async (url, options) => {
       assert.equal(url, "https://api.openai.com/v1/responses");
       const sent = JSON.parse(options.body);
       const { question, sources } = JSON.parse(sent.input[1].content);
@@ -1143,11 +1151,28 @@ test("notice answers use current scoped sources and only approved excerpts reach
     });
     assert.deepEqual(response, { mode: "model", answer: "Wear your badge.",
       sources: [{ id: approved.id, company, title: "Safety instruction", excerpt: "Wear your badge for the safety briefing." }] });
-    const invented = await noticeAssistant.answer(prepared, async () => ({ ok: true, json: async () => ({
+    const invented = await noticeAssistant.answer(await prepare(true), db, async () => ({ ok: true, json: async () => ({
       status: "completed", output: [{ type: "message",
         content: [{ type: "output_text", text: JSON.stringify({ answer: "Unsupported", sourceIds: ["NONSOURCE"] }) }] }],
     }) }));
     assert.equal(invented.mode, "sources");
+    const unavailable = await noticeAssistant.answer(await prepare(true), db, async () => {
+      throw new DOMException("Synthetic timeout", "TimeoutError");
+    });
+    assert.equal(unavailable.mode, "sources");
+    const audit = (await usage("d")).body;
+    assert.deepEqual([audit.calls, audit.limit], [3, 25]);
+    assert.deepEqual(new Set(audit.entries.map(({ outcome }) => outcome)), new Set(["answered", "invalid_response", "timeout"]));
+    assert.ok(audit.entries.every(({ feature, sourceCount }) => feature === "notices" && sourceCount === 1));
+    assert.ok(!JSON.stringify(audit).includes("Safety instruction") && !JSON.stringify(audit).includes("Wear your badge"));
+    assert.deepEqual((await usage("e", { tenantId: tenant })).body.entries, []);
+    for (let index = 0; index < 14; index++) assert.ok((await prepare(true)).provider);
+    const firstPage = (await usage("d")).body;
+    assert.equal(firstPage.calls, 17);
+    assert.equal(firstPage.entries.length, 15);
+    const secondPage = (await usage("d", { day: firstPage.day, cursor: firstPage.next })).body;
+    assert.equal(secondPage.entries.length, 2);
+    assert.equal(new Set([...firstPage.entries, ...secondPage.entries].map(({ id }) => id)).size, 17);
     await db.run("UPDATE tickyone_ai_meter SET calls=25 WHERE tenant_id=?", [tenant]);
     const exhausted = await prepare(true);
     assert.equal(exhausted.allowanceExhausted, true);
@@ -2189,7 +2214,7 @@ test("policy versions and cited answers enforce document audiences and provider 
   const prepare = (useProvider) => db.tx((tx) => knowledge.ask(tx, actor, workspaces, { entityId: "shared", question: "guest safety", useProvider }));
   assert.equal((await prepare(false)).provider, undefined);
   const prepared = await prepare(true);
-  const result = await noticeAssistant.answer(prepared, async (url, options) => {
+  const result = await noticeAssistant.answer(prepared, db, async (url, options) => {
     assert.equal(url, "https://api.openai.com/v1/responses");
     const payload = JSON.parse(options.body);
     const sources = JSON.parse(payload.input[1].content).sources;
@@ -2200,6 +2225,8 @@ test("policy versions and cited answers enforce document audiences and provider 
     ] }] }) };
   });
   assert.deepEqual([result.mode, result.sources[0].id, result.sources[0].version], ["model", open, 2]);
+  const usage = await db.get("SELECT feature,outcome,source_count FROM tickyone_ai_operation WHERE tenant_id=?", [tenant]);
+  assert.deepEqual([usage.feature, usage.outcome, usage.source_count], ["policies", "answered", 1]);
   assert.equal((await change("a", "policy-archive", { id: open })).status, 200);
   assert.equal((await reader("e", "policy-detail", { id: open })).status, 404);
   assert.deepEqual((await ask("e", "guest safety")).body.sources, []);

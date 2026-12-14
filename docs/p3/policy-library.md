@@ -10,6 +10,8 @@ Workspace **Search** also returns accessible current publications. Open a policy
 
 The optional provider uses the existing OpenAI Responses integration with a shared per-tenant limit of 25 calls per UTC day. A request requires explicit user selection, a configured tenant and model, and a reviewer-approved company-wide source version. Only selected excerpts for those versions reach the provider. Without a configured provider, the app returns excerpts. Configuration uses `TICKYONE_KNOWLEDGE_AI_TENANT`, `TICKYONE_KNOWLEDGE_AI_MODEL`, and the existing provider key binding.
 
+Tenant administrators can inspect model use for both assistants in [AI usage](notice-assistant.md#ai-usage).
+
 | Requirements | Status | Evidence | Open work |
 | --- | --- | --- | --- |
 | A15, B01, B07, C03, E01, E03, E04, E05 | Verified locally on SQLite and PostgreSQL 17 | Migration 034 and integration tests cover separate approval, audience enforcement, old version isolation, source freshness, archival and provider consent. A mock verifies the provider receives only approved excerpts. | Live provider evaluation and retention, document upload, attachments, retention policy and external connectors |
