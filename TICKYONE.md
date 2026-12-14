@@ -34,4 +34,5 @@
 - [Equipment allocation and return](docs/p2/assets.md)
 - [Staff transport trips and reservations](docs/p2/transport.md)
 - [Workplace overview and operational Inbox](docs/p2/workplace-overview.md)
+- [Workplace PostgreSQL load rehearsal](docs/p2/workplace-load.md)
 - [Source-grounded notice assistant](docs/p3/notice-assistant.md)

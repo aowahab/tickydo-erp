@@ -9,7 +9,7 @@ Build new product functionality directly in the TickyOne codebase. Lunch and sea
 | P1 organization and access | Company and site setup, tenant administration, employee bindings and company roles, scoped expiring credentials, company module settings and branding | Platform onboarding, corporate SSO/MFA, privileged support controls |
 | P1 approvals and operations | One- and two-stage approval, deadlines, in-app escalation, scoped simulated delivery queue, local recurring worker, company queue monitor, paged audit history and CSV | Hosted scheduling, live Email/SMS providers, full policy controls, production observability |
 | P1 recovery | SQLite backup, integrity checks, non-overwriting restore, and upgrade rehearsal from the earlier escalation schema | PostgreSQL parity and hosted recovery, retention, approved recovery targets |
-| Independent P2 workplace functions | Scoped search, directory, notices, meeting rooms, lunch rosters and CSV, desk booking reports, Helpdesk workflows, visitor reception, equipment allocation, staff transport and passenger lists, company-specific linked services | Hosted lunch scheduling, Helpdesk escalation, QR passes and asset tags, recurring shuttle routes, SSO and data connectors |
+| Independent P2 workplace functions | Workplace overview and Inbox, search, directory, notices, meeting rooms, lunch rosters, claims and corrections, desk booking reports, Helpdesk workflows, visitor reception, equipment allocation, staff transport and passenger lists, company-specific linked services | Hosted lunch scheduling and external notifications, QR passes and asset tags, recurring shuttle routes, SSO and data connectors |
 | Initial P3 assistant | Notice excerpts with source titles in the sandbox. Optional OpenAI-backed answer with per-notice authorization, tenant guard and daily request limit | Live provider approval, retention review and broader answer evaluation |
 
 ## Review the demo
@@ -20,6 +20,7 @@ Use a fresh passwordless TickyOne sandbox, choose **Delta Foods**, and open **Ap
 
 - The SQLite suite includes same-name companies in different tenants, controlled HR approval, role and module entitlements, company-specific scheduling, credential expiry and revocation, and a data-preserving upgrade from migration 009.
 - For the PostgreSQL foundation suite, set `TICKYONE_TEST_POSTGRES_DSN` to a disposable loopback PostgreSQL database after installing package dependencies and run `node --no-warnings --test test/tickyone-foundation.test.js`. The suite creates and removes an isolated schema. This mode skips the two test cases that run the local SQLite notification simulator. Local PostgreSQL 17 checks include competing seat reservations and roster captures through separate connections.
+- The [local PostgreSQL workplace load rehearsal](p2/workplace-load.md) covers four tenants, 12 companies, and 14,400 fictional workers.
 - The recovery rehearsal opens an isolated restored copy and checks access with two separate tenant identities.
 - Mobile Chromium checks used in-memory or temporary-file synthetic stores and an isolated loopback server. External service shortcuts were inspected without opening their destinations. The assistant's provider exchange was tested with a controlled mock.
 
