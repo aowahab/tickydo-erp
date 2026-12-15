@@ -49,3 +49,13 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 |F Strategy|P0–8|Planned|D01–04|—|Validate hybrid vs native fit and sector rules with pilot owners|
 |F Revenue|P0–8|Planned|E02, cost model|—|Validate subscription assumptions, support cost and margins before quoting|
 |F Marketplace|P8|Planned|B05, D04|—|Review partner grants, app approval and revocation|
+
+
+## Exam extension traceability (15 December 2026)
+| ID | Phase | Status | Dependencies | Outstanding evidence |
+|---|---|---|---|---|
+| EX-AI-01 | P3 | Planned | A14, B07 | Rubric draft scoring, independent review, calibration, provider failure and isolation tests |
+| EX-SEC-01 | P3 | Planned | A14, E03 | Integrity modes, session limits, browser event tests |
+| EX-SEC-02 | P3 | Planned | E04 | Managed client and OS capability matrix, external display and screen sharing tests |
+| EX-SEC-03 | P3 | Planned | E04 | Consent, accommodations, human review, retention and appeals |
+| EX-SEC-04 | P3 | Planned | E07 | Hosted load, recovery, compatibility and owner acceptance |
