@@ -1,4 +1,5 @@
 "use strict";
+const { createHash } = require("node:crypto");
 const { AppError } = require("../../lib/errors");
 const { validateDraft } = require("./exam-grade-draft");
 const attempts = require("./exam-attempts");
@@ -16,9 +17,20 @@ async function prepare(tx, kind, claims, workspaces, values) {
   const model = process.env.TICKYONE_EXAM_GRADING_MODEL;
   if (!key || !model || process.env.TICKYONE_EXAM_GRADING_TENANT !== claims.tenantId)
     throw new AppError(403, "AI grading is not enabled for this tenant.");
+  const input = { prompt: question.prompt, criteria: question.structuredRubric, answer: question.answer, maximum: question.points };
+  const digest = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+  const scope = [claims.tenantId, values.entityId, values.id, question.id, digest, model];
+  const existing = await tx.get(`SELECT outcome,draft,operation_id FROM tickyone_exam_ai_draft
+    WHERE tenant_id=? AND entity_id=? AND invitation_id=? AND question_id=? AND input_digest=? AND model=?`, scope);
+  if (existing) return { cached: { outcome: existing.outcome, ...(existing.draft ? {draft:JSON.parse(existing.draft),model,operationId:existing.operation_id} : {}) } };
+  const inserted = await tx.get(`INSERT INTO tickyone_exam_ai_draft
+    (tenant_id,entity_id,invitation_id,question_id,input_digest,model,requested_by,created_at,outcome)
+    VALUES (?,?,?,?,?,?,?,?,'reserved') ON CONFLICT DO NOTHING RETURNING question_id`,
+    [...scope, claims.subjectId, new Date().toISOString()]);
+  if (!inserted) return {cached:{outcome:"reserved"}};
   const operation = await usage.reserve(tx, claims.tenantId, "exam-grading", 0);
   if (!operation) throw new AppError(429, "Daily AI allowance exhausted.");
-  return { input: { prompt: question.prompt, criteria: question.structuredRubric, answer: question.answer, maximum: question.points }, key, model, operation };
+  return { input, key, model, operation, scope };
 }
 
 async function providerScore(input, key, model, fetcher) {
@@ -44,8 +56,16 @@ async function providerScore(input, key, model, fetcher) {
   } catch (error) { return {outcome:error?.name==="TimeoutError"?"timeout":"provider_error"}; }
 }
 async function draft(prepared, db, fetcher = fetch) {
+  if (prepared.cached) return prepared.cached;
   const result = await providerScore(prepared.input, prepared.key, prepared.model, fetcher);
-  await usage.finish(db, prepared.operation, result.outcome);
+  await db.tx(async tx => {
+    const at = new Date().toISOString();
+    await tx.run(`UPDATE tickyone_exam_ai_draft SET outcome=?,draft=?,operation_id=?,finished_at=?
+      WHERE tenant_id=? AND entity_id=? AND invitation_id=? AND question_id=? AND input_digest=? AND model=? AND outcome='reserved'`,
+      [result.outcome,result.draft ? JSON.stringify(result.draft) : null,prepared.operation.id,at,...prepared.scope]);
+    await tx.run("UPDATE tickyone_ai_operation SET outcome=?,finished_at=? WHERE tenant_id=? AND id=? AND outcome='reserved'",
+      [result.outcome,at,prepared.operation.tenantId,prepared.operation.id]);
+  });
   return { ...result, ...(result.draft ? {model:prepared.model, operationId:prepared.operation.id} : {}) };
 }
 module.exports = {prepare,draft,providerScore};
