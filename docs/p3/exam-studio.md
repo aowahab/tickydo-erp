@@ -20,3 +20,11 @@ In the sandbox open **Delta Foods → Exam Studio**. Its **Candidate portal** li
 | E06, E07 | Verified locally | Mobile Chromium tested private question approval, scheduling, invitation login, autosave and resume, grading, release, the candidate appeal and independent decision, and the sample portal. | Broader device trial and owner review |
 
 Disabling the company module pauses access and preserves exams, attempts, grades and audit records. The migrations add separate tables. Existing Recruitment and Examinations screens retain their original records.
+
+
+## Next increments (planned; not implemented)
+See [master blueprint section I](../../AGENTS.md#i-exam-studio-security-and-ai-assessment-extension-p3) and [traceability](../p0/matrix.md).
+1. AI-assisted rubric grading: inspect existing grader and schema; add tenant-opt-in draft generation, validate criterion scores, preserve independent reviewer and release authority; add mocked provider and isolation tests.
+2. Browser integrity: server-enforced session policy and advisory visibility/fullscreen events; consent and accessible alternatives; reviewable incidents, not automatic cheating verdicts.
+3. Managed secure client: evaluate supported OS/client combinations, signed configuration, display and screen sharing restrictions; explicitly record unsupported controls and physical-device limitations.
+4. Hosted acceptance: recovery, concurrent workload, accessibility, false positives and rubric calibration. Record code paths, migration, tests and results per increment before marking verified.
