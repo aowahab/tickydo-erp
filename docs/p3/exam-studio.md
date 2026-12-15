@@ -31,3 +31,6 @@ See [master blueprint section I](../../AGENTS.md#i-exam-studio-security-and-ai-a
 
 ### EX-AI-01 increment 1 (15 December 2026)
 Added `public/tickyone/hr/foundation/exam-grade-draft.js`: pure advisory criterion-score validation, bounded integer scores, unique criterion IDs, complete coverage and server-calculated total. Added `test/tickyone-exam-grade-draft.test.js` with valid and malformed score cases. Tests authored, not executed. Existing rubrics are free text; structured approved rubric migration, provider consent/quota, reviewer authorization, persistence, API/UI and calibration remain pending. No runtime wiring or deployment.
+
+### EX-AI-01 increment 2 (15 December 2026)
+Migration 047 adds nullable `structured_rubric` to the question bank and is registered in the foundation store. Question creation accepts optional structured criteria with server-assigned IDs, bounded integer points totaling the question maximum and validated evidence text. Staff question listing exposes the criteria for review; existing approval workflow and legacy free-text rubric remain. Existing questions are not backfilled. Provider grading, reviewer UI, candidate exclusion regression, migration/rollback rehearsal and SQLite/PostgreSQL tests remain pending. Code committed, tests not executed; no deployment.
