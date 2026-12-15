@@ -185,7 +185,7 @@ const TickyExamStudio = (() => {
     function newQuestion(kind, draft) {
       const common = [["category", "Category", "text", draft?.category], ["prompt", "Question", "textarea", draft?.prompt],
         ["points", "Points", "number", draft?.points ?? (kind === "mcq" ? 4 : 6)]];
-      const fields = kind === "written" ? [...common, ["rubric", "Grading rubric", "textarea", draft?.rubric]] : [
+      const fields = kind === "written" ? [...common, ["rubric", "Grading rubric", "textarea", draft?.rubric], ["criteria", "Optional AI criteria (one per line: points | evidence)", "textarea", "", true]] : [
         ...common, ["option1", "Option 1"], ["option2", "Option 2"], ["option3", "Option 3", "text", "", true],
         ["option4", "Option 4", "text", "", true], ["correct", "Correct option number", "number", 1],
       ];
@@ -193,7 +193,12 @@ const TickyExamStudio = (() => {
         const { category, prompt, points, rubric, correct } = values;
         if (kind === "mcq" && values.option4.trim() && !values.option3.trim()) throw Error("Fill Option 3 before Option 4.");
         const choices = kind === "mcq" ? [values.option1, values.option2, values.option3, values.option4].filter((value) => value.trim()) : [];
-        await change("exam-question-create", { kind, category, prompt, points, rubric, correctChoice: correct - 1, choices });
+        const structuredRubric = kind === "written" && values.criteria?.trim() ? values.criteria.trim().split(/\r?\n/).map(line => {
+          const match = line.match(/^\s*(\d+)\s*\|\s*(.+)$/);
+          if (!match) throw Error("Use points | evidence on each criterion line.");
+          return {points:Number(match[1]), evidence:match[2]};
+        }) : undefined;
+        await change("exam-question-create", { kind, category, prompt, points, rubric, structuredRubric, correctChoice: correct - 1, choices });
         state = { companyId: company.id, status: "pending" };
       });
     }
@@ -244,6 +249,7 @@ const TickyExamStudio = (() => {
       const rows = entries.map((question) => {
         const options = question.kind === "written" ? el("p", "Rubric · " + question.rubric)
           : el("ol", ...question.choices.map((choice, index) => el("li", choice + (question.correctChoice === index ? " · Correct" : ""))));
+        if (question.structuredRubric) options.append(el("p", "AI criteria: " + question.structuredRubric.map(c => c.points + " · " + c.evidence).join("; ")));
         const review = (action, label, note) => btn(label, () => modal(label, note ? [["note", "Review note", "textarea"]] : [],
           (values) => change(action, { id: question.id, ...values }), question.category));
         const pick = operator && question.status === "approved" ? btn(selection.has(question.id) ? "Remove from paper" : "Add to paper", () => {
@@ -325,9 +331,27 @@ const TickyExamStudio = (() => {
     }
 
     function review(data) {
-      const cards = data.written.map(({ points, prompt, answer, rubric, grade }) => box("room-card",
-        el("h3", prompt), el("p", points + " points"), box("notice-copy", answer || "Unanswered"),
-        el("p", "Rubric · " + rubric), grade ? el("p", grade.score + " points · " + grade.note) : null));
+      const cards = data.written.map(({ id, points, prompt, answer, rubric, grade, structuredRubric }) => {
+        const result = el("div");
+        const inviteId = state.inviteId;
+        const trigger = request && data.canGrade && structuredRubric && answer.trim() ? btn("Request advisory AI score", async () => {
+          if (!window.confirm("Send this question, rubric and answer to the configured AI provider? Do not proceed if the answer contains personal or confidential information. Final grading remains your responsibility.")) return;
+          trigger.disabled = true;
+          result.replaceChildren(el("p", "Requesting draft…"));
+          try {
+            const response = await read("exam-ai-grade-draft", {id:inviteId,questionId:id,consent:true});
+            if (!result.isConnected) return;
+            result.replaceChildren(response.draft ? el("div",
+              el("p", "Advisory only: " + response.draft.total + " / " + points),
+              ...response.draft.scores.map(s => el("p", s.id + ": " + s.points + " · " + s.evidence)),
+              el("p", "Review independently and record your final score and evidence.")) : el("p", "AI draft unavailable. Continue with manual grading."));
+          } catch (error) { result.replaceChildren(el("p", error.message)); }
+          finally { trigger.disabled = false; }
+        }) : null;
+        return box("room-card", el("h3", prompt), el("p", points + " points"), box("notice-copy", answer || "Unanswered"),
+          el("p", "Rubric · " + rubric), structuredRubric ? el("p", structuredRubric.map(c=>c.id + ": " + c.points + " · " + c.evidence).join("; ")) : null,
+          grade ? el("p", grade.score + " points · " + grade.note) : null, trigger, result);
+      });
       const grade = data.canGrade ? btn("Record written grades", () => modal("Record written grades",
         data.written.flatMap(({ id, points }, index) => [[id + "-score", "Question " + (index + 1) + " score out of " + points, "number"],
           [id + "-note", "Question " + (index + 1) + " evidence", "textarea"]]),
