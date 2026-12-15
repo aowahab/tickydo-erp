@@ -35,14 +35,14 @@ async function list(tx, claims, workspaces, values) {
   if (cursor !== undefined && (!cursor || !validId(cursor.id) || typeof cursor.at !== "string" || !utcPattern.test(cursor.at))) {
     throw new AppError(400, "Invalid page cursor.");
   }
-  const rows = await tx.all(`SELECT id,category,kind,prompt,points,choices,correct_choice AS "correctChoice",rubric,status,
+  const rows = await tx.all(`SELECT id,category,kind,prompt,points,choices,correct_choice AS "correctChoice",rubric,structured_rubric AS "structuredRubric",status,
       author_id AS "authorId",review_note AS "reviewNote",submitted_at AS "submittedAt"
     FROM tickyone_exam_question WHERE tenant_id=? AND entity_id=?${status ? " AND status=?" : ""}
     ${cursor ? "AND (submitted_at<? OR (submitted_at=? AND id<?))" : ""}
     ORDER BY submitted_at DESC,id DESC LIMIT ?`, [claims.tenantId, entity.id, ...(status ? [status] : []),
     ...(cursor ? [cursor.at, cursor.at, cursor.id] : []), pageSize + 1]);
   const entries = rows.slice(0, pageSize).map(({ choices, authorId, ...row }) => ({
-    ...row, choices: JSON.parse(choices), canReview: claims.role === "reviewer" && authorId !== claims.subjectId && row.status === "pending",
+    ...row, structuredRubric: row.structuredRubric ? JSON.parse(row.structuredRubric) : null, choices: JSON.parse(choices), canReview: claims.role === "reviewer" && authorId !== claims.subjectId && row.status === "pending",
   }));
   const last = entries.at(-1);
   return { company: entity.name, entries, next: rows.length > pageSize ? { at: last.submittedAt, id: last.id } : null };
@@ -64,6 +64,16 @@ async function scheduleList(tx, claims, workspaces, values) {
   return { company: entity.name, entries, next: rows.length > pageSize ? { at: last.opensAt, id: last.id } : null };
 }
 
+function structuredRubric(value, points) {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value) || !value.length || value.length > 20 ||
+      value.some(c => !c || !Number.isSafeInteger(c.points) || c.points < 1 || c.points > points) ||
+      value.reduce((sum,c) => sum + c.points, 0) !== points) {
+    throw new AppError(400, "Structured rubric criteria must total the question points.");
+  }
+  return value.map((c,i) => ({ id: "c" + (i+1), points: c.points, evidence: text(c.evidence, 500, "criterion evidence") }));
+}
+
 function questionFields(values) {
   const { kind, points, correctChoice } = values;
   if (!["mcq", "written"].includes(kind) || !Number.isSafeInteger(points) || points < 1 || points > 100) {
@@ -71,7 +81,7 @@ function questionFields(values) {
   }
   const category = safeLabel(values.category);
   const prompt = text(values.prompt, 3000, "a question");
-  if (kind === "written") return { category, prompt, kind, points, choices: [], correctChoice: null, rubric: text(values.rubric, 3000, "a grading rubric") };
+  if (kind === "written") return { category, prompt, kind, points, choices: [], correctChoice: null, rubric: text(values.rubric, 3000, "a grading rubric"), structuredRubric: structuredRubric(values.structuredRubric, points) };
   if (!Array.isArray(values.choices) || values.choices.length < 2 || values.choices.length > 5 ||
       !Number.isSafeInteger(correctChoice) || correctChoice < 0 || correctChoice >= values.choices.length) {
     throw new AppError(400, "Enter two to five options and select the correct one.");
@@ -94,9 +104,9 @@ async function change(tx, claims, actor, entity, action, values) {
   if (action === "exam-question-create") {
     const row = questionFields(values);
     await tx.run(`INSERT INTO tickyone_exam_question
-      (tenant_id,entity_id,id,category,kind,prompt,points,choices,correct_choice,rubric,author_id,submitted_at,status)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending')`,
-    [...scope, id, row.category, row.kind, row.prompt, row.points, JSON.stringify(row.choices), row.correctChoice, row.rubric, subjectId, at]);
+      (tenant_id,entity_id,id,category,kind,prompt,points,choices,correct_choice,rubric,structured_rubric,author_id,submitted_at,status)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending')`,
+    [...scope, id, row.category, row.kind, row.prompt, row.points, JSON.stringify(row.choices), row.correctChoice, row.rubric, row.structuredRubric ? JSON.stringify(row.structuredRubric) : null, subjectId, at]);
   } else if (action === "exam-paper-schedule") {
     const { opens, closes, minutes, questions } = values;
     const open = parseLocal(opens);
@@ -137,4 +147,4 @@ async function change(tx, claims, actor, entity, action, values) {
   entity.revision = revision;
 }
 
-module.exports = { list, scheduleList, change, companyFor, text, questionFields };
+module.exports = { list, scheduleList, change, companyFor, text, questionFields, structuredRubric };
