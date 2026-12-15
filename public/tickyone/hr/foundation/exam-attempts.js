@@ -28,7 +28,7 @@ function shuffled(values) {
 }
 
 async function questionsFor(tx, invitation) {
-  const rows = await tx.all(`SELECT q.id,q.kind,q.prompt,q.points,q.choices,q.correct_choice,q.rubric
+  const rows = await tx.all(`SELECT q.id,q.kind,q.prompt,q.points,q.choices,q.correct_choice,q.rubric,q.structured_rubric
     FROM tickyone_exam_paper_question p JOIN tickyone_exam_question q ON q.tenant_id=p.tenant_id AND q.entity_id=p.entity_id AND q.id=p.question_id
     WHERE p.tenant_id=? AND p.entity_id=? AND p.paper_id=? ORDER BY q.id`,
   [invitation.tenant_id, invitation.entity_id, invitation.paper_id]);
@@ -226,15 +226,15 @@ async function reviewDetail(tx, kind, claims, workspaces, values) {
   const answers = JSON.parse(attempt.answers);
   const grades = JSON.parse(attempt.grades || "{}");
   const written = JSON.parse(attempt.question_order).flatMap(({ id }) => {
-    const { kind, points, prompt, rubric } = questions.get(id);
-    return kind === "written" ? [{ id, points, prompt, rubric, answer: answers[id] || "", grade: grades[id] ?? null }] : [];
+    const { kind, points, prompt, rubric, structured_rubric } = questions.get(id);
+    return kind === "written" ? [{ id, points, prompt, rubric, structuredRubric: structured_rubric ? JSON.parse(structured_rubric) : null, answer: answers[id] || "", grade: grades[id] ?? null }] : [];
   });
   const appeal = attempt.released_at ? await appeals.get(tx, scope) : null;
   return {
     candidate: invitation.candidate, roll: invitation.roll, title: invitation.title,
     mcqPoints: attempt.mcq_points, writtenPoints: attempt.written_points, maxPoints: maxPoints(questions),
     submittedAt: attempt.submitted_at, releasedAt: attempt.released_at, written,
-    canGrade: claims.role === "reviewer" && invitation.created_by !== claims.subjectId && !attempt.graded_at && !attempt.released_at && written.length > 0,
+    canGrade: !invitation.revoked_at && claims.role === "reviewer" && invitation.created_by !== claims.subjectId && !attempt.graded_at && !attempt.released_at && written.length > 0,
     canRelease: claims.role === "hr" && !attempt.released_at && !invitation.revoked_at && (!written.length || attempt.graded_at) && invitation.closes_at <= iso(Date.now()),
     appeal: appeal ? { ...appeal, originalGrades: JSON.parse(appeal.originalGrades),
       revisedGrades: appeal.revisedGrades ? JSON.parse(appeal.revisedGrades) : null } : null,
