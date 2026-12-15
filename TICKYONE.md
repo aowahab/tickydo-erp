@@ -49,3 +49,5 @@
 - [Traceability](docs/p0/matrix.md#exam-extension-traceability-15-december-2026)
 
 Documentation-only increment; no runtime changes or production deployment. Preserve the P0–P8 roadmap and update evidence after each tested implementation.
+
+Development checkpoint: EX-AI-01 provider/API/UI code and migrations 047–048 committed; verification and privacy/provenance gates remain open. See [Exam Studio](docs/p3/exam-studio.md). No production enablement or deployment.
