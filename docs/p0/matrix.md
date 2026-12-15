@@ -63,3 +63,5 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 EX-AI-01 update: **In progress (unverified)**. Advisory score validator and unit tests authored; see [Exam Studio increment 1](../p3/exam-studio.md#ex-ai-01-increment-1-15-december-2026). No executed tests or integrated grading yet.
 
 EX-AI-01 increment 2: **In progress (unverified)**. Migration 047 and optional structured question rubric API added; legacy rubrics retained. Provider integration, UI and migration/security tests outstanding.
+
+EX-AI-01 increment 3: **In progress (unverified)**. Provider, reviewer API/UI, migration 048 and mock tests committed. No executed tests; privacy, provenance, idempotency and acceptance gates remain open.
