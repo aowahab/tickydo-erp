@@ -28,3 +28,6 @@ See [master blueprint section I](../../AGENTS.md#i-exam-studio-security-and-ai-a
 2. Browser integrity: server-enforced session policy and advisory visibility/fullscreen events; consent and accessible alternatives; reviewable incidents, not automatic cheating verdicts.
 3. Managed secure client: evaluate supported OS/client combinations, signed configuration, display and screen sharing restrictions; explicitly record unsupported controls and physical-device limitations.
 4. Hosted acceptance: recovery, concurrent workload, accessibility, false positives and rubric calibration. Record code paths, migration, tests and results per increment before marking verified.
+
+### EX-AI-01 increment 1 (15 December 2026)
+Added `public/tickyone/hr/foundation/exam-grade-draft.js`: pure advisory criterion-score validation, bounded integer scores, unique criterion IDs, complete coverage and server-calculated total. Added `test/tickyone-exam-grade-draft.test.js` with valid and malformed score cases. Tests authored, not executed. Existing rubrics are free text; structured approved rubric migration, provider consent/quota, reviewer authorization, persistence, API/UI and calibration remain pending. No runtime wiring or deployment.
