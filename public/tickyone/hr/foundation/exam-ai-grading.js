@@ -5,6 +5,13 @@ const { validateDraft } = require("./exam-grade-draft");
 const attempts = require("./exam-attempts");
 const usage = require("./ai-operations");
 
+// Conservative screening only; names and contextual identifiers cannot be reliably detected.
+function containsContactData(value) {
+  const normalized = String(value).normalize("NFKC").replace(/[০-৯]/g, d => String("০১২৩৪৫৬৭৮৯".indexOf(d)));
+  return /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(normalized) ||
+    /(?:\d[\s().+-]*){10,}/.test(normalized);
+}
+
 async function prepare(tx, kind, claims, workspaces, values) {
   if (claims.role !== "reviewer" || values?.consent !== true)
     throw new AppError(403, "Independent reviewer and explicit provider consent required.");
@@ -18,6 +25,8 @@ async function prepare(tx, kind, claims, workspaces, values) {
   if (!key || !model || process.env.TICKYONE_EXAM_GRADING_TENANT !== claims.tenantId)
     throw new AppError(403, "AI grading is not enabled for this tenant.");
   const input = { prompt: question.prompt, criteria: question.structuredRubric, answer: question.answer, maximum: question.points };
+  if ([input.prompt, input.answer, ...input.criteria.map(c => c.evidence)].some(containsContactData))
+    throw new AppError(400, "Possible personal contact or identifier data detected. Use manual grading.");
   const digest = createHash("sha256").update(JSON.stringify(input)).digest("hex");
   const scope = [claims.tenantId, values.entityId, values.id, question.id, digest, model];
   const existing = await tx.get(`SELECT outcome,draft,operation_id FROM tickyone_exam_ai_draft
@@ -68,4 +77,4 @@ async function draft(prepared, db, fetcher = fetch) {
   });
   return { ...result, ...(result.draft ? {model:prepared.model, operationId:prepared.operation.id} : {}) };
 }
-module.exports = {prepare,draft,providerScore};
+module.exports = {prepare,draft,providerScore,containsContactData};
