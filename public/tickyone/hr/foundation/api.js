@@ -33,6 +33,7 @@ const examBank = require("./exam-bank");
 const learning = require("./learning");
 const courseCertificates = require("./course-certificates");
 const examDrafts = require("./exam-drafts");
+const examAIGrading = require("./exam-ai-grading");
 const examAttempts = require("./exam-attempts");
 const knowledge = require("./knowledge");
 const hiring = require("./hiring");
@@ -517,6 +518,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
         const progress = await learning.complete(tx, db.kind, claims, context.actor.name, context.workspaces, body.values);
         return { ...await read(tx, claims, context), ...progress };
       }
+      if (body.action === "exam-ai-grade-draft") return examAIGrading.prepare(tx, db.kind, claims, context.workspaces, body.values);
       if (body.action === "exam-question-draft") return examDrafts.prepare(tx, claims, context.workspaces, body.values);
       if (body.action === "exam-bank-list") return examBank.list(tx, claims, context.workspaces, body.values);
       if (body.action === "exam-paper-list") return examBank.scheduleList(tx, claims, context.workspaces, body.values);
@@ -538,6 +540,7 @@ async function handle({ method, headers = {}, body = {} }, openDatabase = databa
       const workspace = await read(tx, claims, context);
       return change ? { ...workspace, ...change } : workspace;
     });
+    if (body.action === "exam-ai-grade-draft") return response(200, await examAIGrading.draft(result, db));
     if (body.action === "exam-question-draft") return response(200, await examDrafts.draft(result, db));
     return response(200, ["ask-notices", "policy-ask"].includes(body.action) ? await noticeAssistant.answer(result, db) : result);
   } catch (error) {
