@@ -41,3 +41,11 @@
 - [Versioned policy library and cited answers](docs/p3/policy-library.md)
 - [Approved requisitions and private application tracking](docs/p3/hiring-pipeline.md)
 - [Learning Hub courses, assignments and completion certificates](docs/p3/learning-hub.md)
+
+
+## Next development increment
+- [Exam AI assessment and security requirements](AGENTS.md#i-exam-studio-security-and-ai-assessment-extension-p3)
+- [Exam implementation backlog](docs/p3/exam-studio.md#next-increments-planned-not-implemented)
+- [Traceability](docs/p0/matrix.md#exam-extension-traceability-15-december-2026)
+
+Documentation-only increment; no runtime changes or production deployment. Preserve the P0–P8 roadmap and update evidence after each tested implementation.
