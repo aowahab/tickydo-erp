@@ -52,6 +52,7 @@ const MIGRATIONS = [
   { id: "046-course-assessments", statements: require("./migrations/046-course-assessments") },
   { id: "047-exam-structured-rubric", statements: require("./migrations/047-exam-structured-rubric") },
   { id: "048-exam-grading-usage", statements: require("./migrations/048-exam-grading-usage") },
+  { id: "049-exam-ai-provenance", statements: require("./migrations/049-exam-ai-provenance") },
 ];
 let ready;
 
