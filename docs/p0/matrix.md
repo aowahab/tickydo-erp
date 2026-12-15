@@ -59,3 +59,5 @@ Evidence codes point to [assessment](assessment.md). Planned means no qualifying
 | EX-SEC-02 | P3 | Planned | E04 | Managed client and OS capability matrix, external display and screen sharing tests |
 | EX-SEC-03 | P3 | Planned | E04 | Consent, accommodations, human review, retention and appeals |
 | EX-SEC-04 | P3 | Planned | E07 | Hosted load, recovery, compatibility and owner acceptance |
+
+EX-AI-01 update: **In progress (unverified)**. Advisory score validator and unit tests authored; see [Exam Studio increment 1](../p3/exam-studio.md#ex-ai-01-increment-1-15-december-2026). No executed tests or integrated grading yet.
