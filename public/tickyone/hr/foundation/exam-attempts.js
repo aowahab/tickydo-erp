@@ -12,7 +12,7 @@ const appeals = require("./exam-appeals");
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const credential = /^Bearer exam_[a-f0-9]{64}$/;
-const candidateActions = new Set(["exam-candidate-status", "exam-candidate-start", "exam-candidate-save", "exam-candidate-submit", "exam-candidate-appeal"]);
+const candidateActions = new Set(["exam-candidate-status", "exam-candidate-start", "exam-candidate-save", "exam-candidate-submit", "exam-candidate-appeal", "exam-candidate-integrity"]);
 const staffActions = new Set(["exam-invite", "exam-revoke", "exam-renew-code", "exam-grade", "exam-release",
   "exam-appeal-uphold", "exam-appeal-adjust", "exam-appeal-publish"]);
 const pageSize = 40;
@@ -166,6 +166,20 @@ async function candidate(tx, kind, authorization, action, values) {
   const questions = await questionsFor(tx, invitation);
   const writing = ["exam-candidate-save", "exam-candidate-submit"].includes(action);
   await expire(tx, scope, attempt, questions, now);
+  if (action === "exam-candidate-integrity") {
+    if (attempt.submitted_at) return { accepted: false };
+    if (!validId(values?.eventId) || !["visibility-hidden", "fullscreen-exit"].includes(values?.eventType))
+      throw new AppError(400, "Invalid integrity event.");
+    const count = await tx.get("SELECT COUNT(*) AS total FROM tickyone_exam_integrity_event WHERE tenant_id=? AND entity_id=? AND invitation_id=?", scope);
+    if (Number(count.total) >= 200) return { accepted: false };
+    const recent = await tx.get("SELECT id FROM tickyone_exam_integrity_event WHERE tenant_id=? AND entity_id=? AND invitation_id=? AND event_type=? AND received_at>? LIMIT 1",
+      [...scope, values.eventType, iso(now - 2000)]);
+    if (recent) return { accepted: false };
+    const saved = await tx.get(`INSERT INTO tickyone_exam_integrity_event
+      (tenant_id,entity_id,invitation_id,id,event_type,received_at) VALUES (?,?,?,?,?,?)
+      ON CONFLICT DO NOTHING RETURNING id`, [...scope, values.eventId, values.eventType, at]);
+    return { accepted: Boolean(saved) };
+  }
   if (action === "exam-candidate-appeal") await appeals.submit(tx, scope, attempt, values, at);
   if (attempt.submitted_at || !writing) {
     const appeal = attempt.released_at ? await appeals.get(tx, scope) : null;
