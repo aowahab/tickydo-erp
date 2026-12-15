@@ -25,6 +25,7 @@ let sample;
 let screen = 0;
 let autosave;
 let timer;
+let integrityCleanup = () => {};
 const iso = (now) => new Date(now).toISOString();
 
 function sampleExam() {
@@ -71,6 +72,7 @@ async function request(action, values) {
 }
 
 function showLogin() {
+  integrityCleanup();
   screen++;
   clearTimeout(autosave);
   clearInterval(timer);
@@ -113,6 +115,7 @@ function showLogin() {
 }
 
 function show(state) {
+  integrityCleanup();
   const generation = ++screen;
   clearTimeout(autosave);
   clearInterval(timer);
@@ -193,6 +196,37 @@ function appealForm(generation) {
 }
 
 function working(section, state, generation) {
+  if (!sample) {
+    const notice = el("p", "Exam integrity: leaving this tab or exiting optional fullscreen may be logged for human review. These events do not automatically affect your score.");
+    const fullscreen = button("Enter fullscreen (optional)", async () => {
+      try { await document.documentElement.requestFullscreen(); }
+      catch { notice.textContent = "Fullscreen unavailable. You may continue the exam; tab visibility changes may be logged."; }
+    });
+    if (!document.fullscreenEnabled) fullscreen.hidden = true;
+    section.append(notice, fullscreen);
+    let wasFullscreen = Boolean(document.fullscreenElement);
+    const last = new Map();
+    function report(eventType) {
+      if (screen !== generation || sample || !code || !globalThis.crypto?.randomUUID) return;
+      const now = performance.now();
+      if (now - (last.get(eventType) ?? -Infinity) < 2000) return;
+      last.set(eventType, now);
+      request("integrity", { eventType, eventId: crypto.randomUUID() }).catch(() => {});
+    }
+    function visibility() { if (document.hidden) report("visibility-hidden"); }
+    function fullscreenChange() {
+      const active = Boolean(document.fullscreenElement);
+      if (wasFullscreen && !active) report("fullscreen-exit");
+      wasFullscreen = active;
+    }
+    document.addEventListener("visibilitychange", visibility);
+    document.addEventListener("fullscreenchange", fullscreenChange);
+    integrityCleanup = () => {
+      document.removeEventListener("visibilitychange", visibility);
+      document.removeEventListener("fullscreenchange", fullscreenChange);
+      integrityCleanup = () => {};
+    };
+  }
   const draft = new Map();
   const expires = performance.now() + Math.max(0, Date.parse(state.deadlineAt) - Date.parse(state.serverNow));
   const time = el("p");
